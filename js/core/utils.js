@@ -199,7 +199,8 @@
     var ca = String(a.createdAt || "");
     var cb = String(b.createdAt || "");
     if (ca !== cb) return ca < cb ? -1 : 1;
-    return String(a.id || "") < String(b.id || "") ? -1 : 1;
+    var ai = String(a.id || ""), bi = String(b.id || "");
+    return ai === bi ? 0 : ai < bi ? -1 : 1;
   }
 
   // Build the whole id -> number map in one pass, for a list that renders many
@@ -236,7 +237,7 @@
     formatDate: formatDate, diffDays: diffDays, hashCode: hashCode,
     colorForSeed: colorForSeed, avatarFor: avatarFor,
     money: money, hours: hours, pct: pct, pctBand: pctBand, clamp: clamp,
-    taskNumbers: taskNumbers, taskNumber: taskNumber,
+    taskNumbers: taskNumbers, taskNumber: taskNumber, byCreatedThenId: byCreatedThenId,
     debouncedById: debouncedById, trigger: trigger, download: download
   };
 })(window.PMS);

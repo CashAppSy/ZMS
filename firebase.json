@@ -4,6 +4,7 @@
   },
   "functions": {
     "source": "functions",
-    "runtime": "nodejs22"
+    "runtime": "nodejs22",
+    "predeploy": ["node scripts/build-functions.js"]
   }
 }

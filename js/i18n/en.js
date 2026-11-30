@@ -8,7 +8,42 @@
 
   PMS.i18nFiles.en = {
     app: { name: "Digital Program" },
+    notifications: {
+      deviceInstallationAuthFailed: "Google rejected device registration after refreshing its credentials. The in-app inbox is still available.",
+      finishRegistration: "Complete device registration",
+      permissionGrantedNeedsRegistration: "Browser permission is granted. Complete device registration to receive alerts.",
+      registeringDevice: "Registering this device…",
+      deviceRegistrationFailed: "Browser permission is granted, but device registration failed. Please try again.",
+      deviceRegistrationDenied: "Browser permission is granted, but Firestore denied device registration. Check the project rules.",
+      pushWorkerNotReady: "Browser permission is granted, but the notification service is not ready. Reload and try again.",
+      deviceSettings: "Device notification settings",
+      deviceActive: "Notifications are enabled on this device.",
+      deviceInactive: "Notifications are off on this device.",
+      enablePrompt: "Enable device notifications to receive task updates.",
+      permissionBlocked: "Notifications are blocked. Allow them in your browser’s site settings, then return to the app.",
+      unsupported: "Device notifications are unavailable here. On iPhone, open the app from its Home Screen icon.",
+      dismissPrompt: "Not now",
+      title: "Notifications",
+      loading: "Loading…",
+      empty: "No notifications yet",
+      error: "Notifications are unavailable. Check your connection and try again.",
+      markRead: "Mark as read",
+      openTask: "Open task",
+      added: "Task added",
+      updated: "Task updated",
+      deleted: "Task deleted",
+      statusChanged: "Task status changed",
+      overdue: "Task overdue",
+      unblocked: "Task unblocked",
+      enablePush: "Enable device notifications",
+      enablePushDone: "Device notifications enabled",
+      disablePush: "Disable device notifications",
+      disablePushDone: "Device notifications disabled",
+      pushError: "Device notifications are unavailable or blocked in this browser.",
+    },
     nav: {
+      showMenu: "Show menu", hideMenu: "Hide menu",
+      openSidebar: "Expand sidebar", closeSidebar: "Collapse sidebar",
       dashboard: "Dashboard",
       projects: "Pillars",
       tasks: "Tasks",
@@ -53,6 +88,7 @@
       sensitiveForbidden: "Only the admin can perform this action."
     },
     dashboard: {
+      mineToday: "My tasks today",
       title: "Dashboard",
       kpiProjects: "Pillars", kpiTasks: "Tasks",
       kpiOverdue: "Overdue tasks", kpiDueThisWeek: "Due this week",
@@ -131,6 +167,8 @@
       openPillar: "Open {name}"
     },
     tasks: {
+      cardLayout: "Card view",
+      moreCards: "Show more tasks", noCards: "No matching tasks",
       title: "Tasks", newTask: "New task", editTask: "Edit task",
       title: "Title", project: "Pillar", subTasks: "Sub-tasks",
       childTasks: "Breakdown tasks",
@@ -290,6 +328,11 @@
       personCreateHint: "The person is created in People and selected here straight away."
     },
     reports: {
+      weeklySummary: "Weekly task summary",
+      allProjects: "All projects",
+      weeklyDone: "Completed tasks due in the next 7 days",
+      weeklyLate: "Overdue tasks",
+      weeklyBlocked: "Tasks blocked by dependencies",
       title: "Reports",
       report_projectStatus: "Pillar status overview",
       report_taskStatus: "Tasks by status",
@@ -353,6 +396,7 @@
       }
     },
     save: {
+      cloudConfirmed: "Last cloud upload confirmed",
       cloudPending: "Saved locally — awaiting sync",
       cloudFailed: "Saved locally — sync failed", cloudPartial: "Saved locally — partial sync",
       saved: "Saved", saving: "Saving...", error: "Save error", local: "Saved locally",
@@ -361,6 +405,7 @@
     search: { placeholder: "Search...", placeholderTasks: "Search tasks..." },
     validation: {
       required: "This field is required",
+      startDateRequired: "A start date is required to add the task",
       invalidDate: "Invalid date",
       endBeforeStart: "End date is before start date",
       invalidEmail: "Invalid email address",
@@ -387,6 +432,7 @@
     },
     sync: { synced: "Auto-synced: data updated from file" },
     activity: {
+      loading: "Loading activity…", loadFailed: "Could not load activity.", loadMore: "Load more",
       title: "Activity log",
       empty: "No activity logged yet — edits to tasks, pillars, people and departments will appear here.",
       export: "Export CSV",
@@ -485,6 +531,22 @@
       password: "Password"
     },
     cloud: {
+      confirmingTaskSave: "Waiting for cloud save confirmation…",
+      taskSaveConfirmed: "Save confirmed in the cloud.",
+      taskSaveRecovered: "The previous request was checked. Review the current data before submitting another change.",
+      taskSaveUnknown: "The save result could not be confirmed. Try again to check the previous request.",
+      taskSaveConflict: "Task data changed in the cloud. Refresh the task and try again.",
+      taskSaveRejected: "The change could not be saved in the cloud. The displayed data was kept.",
+      statusBlockedRemotely: "The status could not change because a predecessor or subtask still blocks it in the cloud.",
+      readingConfirmed: "Loading confirmed data from the cloud…",
+      confirmedReadFailed: "Cloud data could not be loaded. Check your connection and try again.",
+      statusUnknown: "The save result is unknown. Try again to check the previous request.",
+      statusRecovered: "The previous save was confirmed. The task was refreshed from the cloud.",
+      confirmingStatus: "Waiting for cloud confirmation of the status change…",
+      statusConfirmed: "Status saved to the cloud.",
+      statusNotConfirmed: "Cloud save could not be confirmed. The new status was not applied on this device.",
+      statusChangedRemotely: "The status changed in the cloud. Refreshing the task.",
+      cloudOnlyConflict: "Use the cloud version to continue.",
       subtasksRulesRequired: "Subtask cloud access is unavailable. Deploy the updated Firestore rules; tasks continue syncing.",
       conflictAction: "Resolve sync conflicts",
       noConflicts: "No sync conflicts",

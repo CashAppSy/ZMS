@@ -61,8 +61,7 @@
           // status change rules: admins any; managers own projects; members assigned only
           if (PMS.auth && !PMS.auth.canChangeStatus(tsk)) { PMS.toast.show(PMS.i18n.t("auth.forbidden"), "error"); return; }
           // refuses "done" while sub-tasks are open; put the card back where it was
-          var moved = PMS.repos.tasks.setStatus(id, st.key);
-          if (moved && moved.error) body.appendChild(card(tsk, st));
+          PMS.repos.tasks.setStatus(id, st.key);
         }
       });
 

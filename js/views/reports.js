@@ -10,6 +10,8 @@
   var h = PMS.dom.h;
   var t = function (k, v) { return PMS.i18n.t(k, v); };
 
+  var weeklyProject = "";
+
   function render(container) {
     container.innerHTML = "";
     var header = h("div.page-header");
@@ -30,9 +32,61 @@
       container.appendChild(hint);
     }
 
+    container.appendChild(weeklyReport(container));
+
     PMS.reports.all().forEach(function (def) {
       container.appendChild(reportCard(def));
     });
+  }
+
+  function weeklyReport(container) {
+    var data = PMS.repos.scopedData();
+    var today = PMS.utils.todayISO();
+    var end = new Date(today + "T12:00:00");
+    end.setDate(end.getDate() + 7);
+    var endDate = PMS.utils.toISODate(end);
+    var project = h("select.select", { attrs: { "aria-label": t("tasks.project") } });
+    project.appendChild(h("option", { value: "", text: t("reports.allProjects") }));
+    data.projects.forEach(function (item) {
+      project.appendChild(h("option", { value: item.id, text: item.name }));
+    });
+    project.value = weeklyProject;
+    if (project.value !== weeklyProject) weeklyProject = "";
+    project.addEventListener("change", function () { weeklyProject = project.value; render(container); });
+
+    var groups = [
+      { key: "weeklyDone", matches: function (task) { return task.status === "done" && task.dueDate >= today && task.dueDate <= endDate; } },
+      { key: "weeklyLate", matches: function (task) { return task.status !== "done" && task.dueDate && task.dueDate < today; } },
+      { key: "weeklyBlocked", matches: function (task) { return task.status !== "done" && PMS.dependencies.isBlocked(data, task); } }
+    ];
+    var tasks = data.tasks.filter(function (task) {
+      return !task.parentTaskId && (!weeklyProject || task.projectId === weeklyProject);
+    });
+    var rows = [];
+    var summary = h("dl.weekly-summary");
+    groups.forEach(function (group) {
+      var matches = tasks.filter(group.matches);
+      summary.appendChild(h("div.weekly-summary-metric", [
+        h("dt", { text: t("reports." + group.key) }),
+        h("dd.weekly-summary-value", { text: String(matches.length) })
+      ]));
+      matches.forEach(function (task) {
+        var pillar = data.projects.find(function (item) { return item.id === task.projectId; });
+        rows.push({ category: t("reports." + group.key), task: task.title, project: pillar ? pillar.name : "", due: task.dueDate || "" });
+      });
+    });
+    var exportButton = h("button.btn.btn-sm", { text: t("reports.exportCsv"), on: { click: function () {
+      PMS.exportService.downloadCSV("weekly-tasks-" + today + ".csv", rows,
+        ["category", "task", "project", "due"],
+        { category: t("common.status"), task: t("tasks.title"), project: t("tasks.project"), due: t("tasks.dueDate") });
+    } } });
+    return h("section.card.report-card", [
+      h("div.card-header.weekly-summary-header", [
+        h("h2.card-title", { text: t("reports.weeklySummary") }),
+        h("div.report-toolbar.weekly-summary-actions", [project, exportButton])
+      ]),
+      h("div.card-body", [summary])
+    ]);
   }
 
   function reportCard(def) {

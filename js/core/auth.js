@@ -11,7 +11,7 @@
 (function (PMS) {
   "use strict";
 
-  var SESSION_KEY = "pms-auth-session";
+  var SESSION_KEY = PMS.storageKey("pms-auth-session");
   var SESSION = null;
 
   // Absolute session lifetime: a saved session expires this long after it was

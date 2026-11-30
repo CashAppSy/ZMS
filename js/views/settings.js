@@ -99,6 +99,10 @@
     themeRow.appendChild(themeSel);
     b.appendChild(themeRow);
 
+    if (PMS.notifications && PMS.notifications.available()) {
+      b.appendChild(h("div.setting-row", [PMS.notifications.settings()]));
+    }
+
     // weight by time
     var weightRow = h("div.setting-row");
     var weightBlock = h("div");
@@ -367,7 +371,9 @@
     b.appendChild(row);
 
     var actions = h("div.u-flex", { style: { gap: "8px", marginTop: "12px" } });
-    actions.appendChild(h("button.btn.btn-sm", { text: t("cloud.configure"), on: { click: function () { configModal(); } } }));
+    if (!PMS.cloudProjectLocked) {
+      actions.appendChild(h("button.btn.btn-sm", { text: t("cloud.configure"), on: { click: function () { configModal(); } } }));
+    }
     actions.appendChild(h("button.btn.btn-sm.btn-ghost", { text: t("cloud.pushNow"), on: { click: function () {
       PMS.auth.confirmSensitive(function () {
         PMS.cloudsync.push().then(function (ok) {
@@ -429,14 +435,14 @@
   }
 
   function pullModal() {
+    var actions = [{ label: t("common.cancel"), onClick: function () { PMS.modal.close(); } }];
+    var cloudOnly = PMS.cloudsync.requiresCloudConfirmation && PMS.cloudsync.requiresCloudConfirmation();
+    if (!cloudOnly) actions.push({ label: t("cloud.pullMerge"), onClick: function () { doPull("merge"); } });
+    actions.push({ label: t("cloud.pullReplace"), class: "btn-danger", onClick: function () { doPull("replace"); } });
     PMS.modal.open({
       title: t("cloud.pullConfirm"),
       content: h("p", { text: t("cloud.pullNow") + "?" }),
-      footer: [
-        { label: t("common.cancel"), onClick: function () { PMS.modal.close(); } },
-        { label: t("cloud.pullMerge"), onClick: function () { doPull("merge"); } },
-        { label: t("cloud.pullReplace"), class: "btn-danger", onClick: function () { doPull("replace"); } }
-      ]
+      footer: actions
     });
   }
 

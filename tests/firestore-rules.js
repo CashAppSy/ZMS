@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { initializeTestEnvironment, assertSucceeds, assertFails } = require('@firebase/rules-unit-testing');
-const { doc, setDoc, updateDoc, writeBatch, getDoc, deleteDoc, getDocs, query, collection, where, runTransaction } = require('firebase/firestore');
+const { doc, setDoc, updateDoc, writeBatch, getDoc, deleteDoc, getDocs, query, collection, where, runTransaction, serverTimestamp } = require('firebase/firestore');
 let env;
 before(async()=>{
   env=await initializeTestEnvironment({projectId:'demo-zms',firestore:{host:'127.0.0.1',port:8085,rules:fs.readFileSync(path.join(__dirname,'../firestore.rules'),'utf8')}});
@@ -87,6 +87,12 @@ test('subtasks follow parent visibility and member status permissions',async()=>
  await assertSucceeds(getDoc(doc(db,'zms_subtasks/visible')));
  await assertFails(getDoc(doc(db,'zms_subtasks/private')));
  await assertSucceeds(getDocs(query(collection(db,'zms_subtasks'),where('taskId','==','subtask-parent'))));
+ const batchIds=['subtask-parent', ...Array.from({length:7},(_,i)=>'subtask-parent-extra-'+i)];
+ await env.withSecurityRulesDisabled(async c=>{
+  for (const id of batchIds.slice(1)) await setDoc(doc(c.firestore(),'zms_tasks',id),{assignees:['manager-person']});
+ });
+ await assertSucceeds(getDocs(query(collection(db,'zms_subtasks'),where('taskId','in',batchIds))));
+ await assertFails(getDocs(query(collection(db,'zms_subtasks'),where('taskId','in',['subtask-parent','private-parent']))));
  await assertFails(getDocs(collection(db,'zms_subtasks')));
  await assertSucceeds(updateDoc(doc(db,'zms_subtasks/visible'),{status:'done',progress:100,updatedAt:'2026-01-01'}));
  await assertFails(updateDoc(doc(db,'zms_subtasks/visible'),{title:'Not allowed'}));
@@ -184,4 +190,94 @@ test('real Firebase transactions accept merged status definitions without per-ro
  }));
  const saved=(await getDoc(ref)).data().items[0];assert.equal(saved.name.en,'Ready');assert.equal(saved.color,'#999');
  assert.equal(Object.prototype.hasOwnProperty.call(saved,'updatedAt'),false);
+});
+
+test('notification inbox entries are private and clients can only mark their own as read',async()=>{
+ const inbox='zms_notification_inboxes/member/items/task-event';
+ await env.withSecurityRulesDisabled(async c=>{
+  await setDoc(doc(c.firestore(),inbox),{title:'Private task',read:false});
+  await setDoc(doc(c.firestore(),'zms_auth_users/inbox-disabled'),{role:'member',active:false});
+  await setDoc(doc(c.firestore(),'zms_notification_inboxes/inbox-disabled/items/task-event'),{read:false});
+ });
+ const member=env.authenticatedContext('member').firestore();
+ const admin=env.authenticatedContext('admin').firestore();
+ const disabled=env.authenticatedContext('inbox-disabled').firestore();
+ await assertSucceeds(getDoc(doc(member,inbox)));
+ await assertFails(getDoc(doc(admin,inbox)));
+ await assertFails(getDoc(doc(disabled,'zms_notification_inboxes/inbox-disabled/items/task-event')));
+ await assertFails(setDoc(doc(member,'zms_notification_inboxes/member/items/forged'),{read:false}));
+ await assertFails(updateDoc(doc(member,inbox),{title:'Changed'}));
+ await assertSucceeds(updateDoc(doc(member,inbox),{read:true}));
+ await assertFails(updateDoc(doc(member,inbox),{read:false}));
+ await assertFails(deleteDoc(doc(member,inbox)));
+});
+
+test('notification registration binds to the signed-in account without exposing tokens',async()=>{
+ const member=env.authenticatedContext('member').firestore();
+ const admin=env.authenticatedContext('admin').firestore();
+ const path='zms_notification_devices/mock-fcm:token';
+ await assertFails(setDoc(doc(member,path),{uid:'admin'}));
+ await assertSucceeds(setDoc(doc(member,path),{uid:'member'}));
+ await assertFails(getDoc(doc(admin,path)));
+ await assertFails(getDocs(collection(member,'zms_notification_devices')));
+ await assertFails(deleteDoc(doc(admin,path)));
+ await assertSucceeds(deleteDoc(doc(member,path)));
+});
+
+test('notification event is accepted only with its matching task write in the same batch',async()=>{
+ const db=env.authenticatedContext('admin').firestore();
+ const task=doc(db,'zms_tasks/journal-task');
+ const event=doc(db,'zms_notification_events/journal-event');
+ const record={title:'Journal task',status:'todo',assignees:[],createdByCloudUid:'admin'};
+ const view={...record,projectId:null,createdByPersonId:null};
+ const data={taskId:'journal-task',kind:'added',task:view,createdAt:serverTimestamp()};
+ await assertFails(setDoc(event,data));
+ const added=writeBatch(db); added.set(task,record);added.set(event,data);
+ await assertSucceeds(added.commit());
+ await assertFails(getDoc(event));
+ const fake=writeBatch(db);
+ fake.update(task,{status:'done'});
+ fake.set(doc(db,'zms_notification_events/journal-fake'),{...data,kind:'statusChanged',task:{...view,status:'done',title:'Fake'}});
+ await assertFails(fake.commit());
+ assert.equal((await getDoc(task)).data().status,'todo');
+ const actual=writeBatch(db);actual.update(task,{status:'done'});
+ actual.set(doc(db,'zms_notification_events/journal-status'),{...data,kind:'statusChanged',task:{...view,status:'done'}});
+ await assertSucceeds(actual.commit());
+ const deleted=writeBatch(db);deleted.delete(task);
+ deleted.set(doc(db,'zms_notification_events/journal-delete'),{...data,kind:'deleted',task:{...view,status:'done'}});
+ await assertSucceeds(deleted.commit());
+});
+
+test('status receipt is immutable, private and valid only together with its matching task transition',async()=>{
+ const admin=env.authenticatedContext('admin').firestore();
+ const member=env.authenticatedContext('member').firestore();
+ const task=doc(admin,'zms_tasks/receipt-task');
+ await setDoc(task,{status:'todo',createdByCloudUid:'admin'});
+ const path='zms_task_save_receipts/admin/operations/operation';
+ const receipt=doc(admin,path);
+ const value={taskId:'receipt-task',status:'done',createdAt:serverTimestamp()};
+ await assertSucceeds(getDoc(receipt));
+ await assertFails(setDoc(receipt,value));
+ const atomic=writeBatch(admin);
+ atomic.update(task,{status:'done'});
+ atomic.set(receipt,value);
+ await assertSucceeds(atomic.commit());
+ await assertSucceeds(getDoc(receipt));
+ await assertFails(getDoc(doc(member,path)));
+ await assertFails(updateDoc(receipt,{status:'todo'}));
+});
+
+test('task mutation receipts require a matching record change and cannot be read by another account',async()=>{
+ const admin=env.authenticatedContext('admin').firestore();
+ const member=env.authenticatedContext('member').firestore();
+ const path='zms_task_mutation_receipts/admin/operations/new-task';
+ const receipt=doc(admin,path);
+ const task=doc(admin,'zms_tasks/unified-task');
+ const body={collection:'zms_tasks',id:'unified-task',createdAt:serverTimestamp()};
+ await assertFails(setDoc(receipt,body));
+ const batch=writeBatch(admin);batch.set(task,{title:'Created',status:'todo',createdByCloudUid:'admin'});batch.set(receipt,body);
+ await assertSucceeds(batch.commit());
+ await assertSucceeds(getDoc(receipt));
+ await assertFails(getDoc(doc(member,path)));
+ await assertFails(setDoc(doc(admin,'zms_task_mutation_receipts/admin/operations/forged'),body));
 });

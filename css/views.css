@@ -6,7 +6,21 @@
 /* ---------- Dashboard ---------- */
 .dash-section { margin-block-start: var(--space-5); }
 .dash-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--space-4); margin-block-start: var(--space-4); }
-.dash-lists { margin-block-start: var(--space-4); }
+.grid-2.dash-lists {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-block-start: var(--space-4);
+  margin-block-end: var(--space-4);
+}
+.dash-lists .project-progress-row .pp-name {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dash-lists .project-progress-row .badge { flex-shrink: 0; }
+@media (max-width: 720px) {
+  .grid-2.dash-lists { grid-template-columns: minmax(0, 1fr); }
+}
 .chart-card .card-body { display: flex; flex-direction: column; align-items: center; }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-block-start: var(--space-3); font-size: 0.8rem; }
 .chart-legend .lg-item { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
@@ -176,6 +190,31 @@ a.contact-line:hover { color: var(--primary); text-decoration: underline; }
 /* ---------- Reports ---------- */
 .report-card { margin-block-end: var(--space-5); }
 .report-toolbar { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
+.weekly-summary-header { flex-wrap: wrap; }
+.weekly-summary-actions { margin-inline-start: auto; max-width: 100%; }
+.weekly-summary-actions .select { width: auto; max-width: min(20rem, 100%); min-width: 0; }
+.weekly-summary-actions .btn { white-space: nowrap; }
+.weekly-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+}
+.weekly-summary-metric {
+  padding: var(--space-3);
+  background: var(--bg-subtle);
+  border-radius: var(--radius-md);
+}
+.weekly-summary-value {
+  margin: 0;
+  font-size: 1.4rem;
+  font-weight: 700;
+  color: var(--primary);
+}
+@media (max-width: 640px) {
+  .weekly-summary { grid-template-columns: 1fr; }
+  .weekly-summary-actions { margin-inline-start: 0; }
+}
 .report-row-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 
 /* ---------- Settings ---------- */
@@ -369,3 +408,7 @@ html[dir="rtl"] .switch input:checked + .slider::before { transform: translateX(
 .meeting-task-chip:hover, .meeting-pillar-chip:hover { background: var(--primary-soft); color: var(--primary); }
 .meeting-pillar-chip { border-inline-start-color: var(--primary); }
 .vt-assignees { cursor: default; }
+
+.task-scope-link { color: inherit; text-decoration: none; }
+.task-scope-link:hover, .task-scope-link:focus-visible { border-color: var(--primary); }
+.task-card-title { justify-content: flex-start; text-align: start; white-space: normal; }

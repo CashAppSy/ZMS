@@ -5,13 +5,15 @@
   "description": "Offline project management app (HTML/CSS/JS, no build). 'npm test' runs the full feature/service test suite under jsdom.",
   "scripts": {
     "test": "node tests/fulltest.js",
+    "build:pages": "node scripts/build-pages.js",
+    "emulators": "firebase emulators:start --only auth,firestore --project demo-zms --config firebase.test.json",
     "version:assets": "node scripts/version-assets.js",
     "test:assets": "node scripts/version-assets.js --check && node tests/asset-cache.js",
     "test:smoke": "node smoke-test.js",
     "test:regression": "node --test tests/regressions.js",
     "test:browser": "node tests/browser.js",
     "test:rules": "node tests/run-rules.js",
-    "test:functions": "node --test tests/functions.js"
+    "test:functions": "node scripts/build-functions.js && node --test tests/functions.js"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^6.0.0",

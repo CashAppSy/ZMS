@@ -2,18 +2,21 @@
 <html lang="en" dir="ltr">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.gstatic.com https://www.google-analytics.com https://www.googletagmanager.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.gstatic.com https://www.google-analytics.com https://www.googletagmanager.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss: http://localhost:8085 http://localhost:9099 http://127.0.0.1:8085 http://127.0.0.1:9099; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Digital Program</title>
+<meta name="theme-color" content="#087d88">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="assets/app-icon-192.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20100%20100'%3E%3Ctext%20y='.9em'%20font-size='80'%3E%F0%9F%93%8A%3C/text%3E%3C/svg%3E">
 <link rel="preload" href="fonts/Zain-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/Zain-Bold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="css/fonts.css?v=5713ee0286919783">
 <link rel="stylesheet" href="css/variables.css?v=c967b247e1006f2a">
 <link rel="stylesheet" href="css/base.css?v=1b77ee6273363b6b">
-<link rel="stylesheet" href="css/layout.css?v=ffd12995ec08717e">
-<link rel="stylesheet" href="css/components.css?v=2601ef1c1ae4ecf4">
-<link rel="stylesheet" href="css/views.css?v=04c2d4673a9f0cda">
+<link rel="stylesheet" href="css/layout.css?v=95f5e169139d3fe7">
+<link rel="stylesheet" href="css/components.css?v=a8adb9c546438a6a">
+<link rel="stylesheet" href="css/views.css?v=3496aed009412be0">
 <link rel="stylesheet" href="css/auth.css?v=67da3649cc2edc95">
 <link rel="stylesheet" href="css/rtl.css?v=85fd6e1e3724f225">
 <link rel="stylesheet" href="css/print.css?v=c8ad27f474880df9">
@@ -31,75 +34,76 @@
 <div id="toast-root" aria-live="polite"></div>
 
 <!-- Core -->
-<script src="js/core/namespace.js?v=3164e9a5be9c8ead"></script>
+<script src="js/core/namespace.js?v=d4bf46dd6a889cc6"></script>
 <script src="js/core/ids.js?v=88114c2dda1fc12b"></script>
-<script src="js/core/utils.js?v=955a7b56a1cc8cd6"></script>
+<script src="js/core/utils.js?v=2d82832d20d68157"></script>
 <script src="js/core/event-bus.js?v=e6745e737b675336"></script>
 <!-- i18n resources first -->
-<script src="js/i18n/en.js?v=d87e25ad547571b5"></script>
-<script src="js/i18n/ar.js?v=b58180eb208cda72"></script>
+<script src="js/i18n/en.js?v=33de5f338f22e5af"></script>
+<script src="js/i18n/ar.js?v=a97284e585f78a92"></script>
 <script src="js/core/i18n.js?v=fdb31127626f4ca1"></script>
 <!-- Data layer -->
 <script src="js/data/schema.js?v=23eab03c5463d9d3"></script>
 <script src="js/data/migrations.js?v=5a8008b4957a46f7"></script>
-<script src="js/data/storage-idb.js?v=20fd322c35f586bf"></script>
-<script src="js/data/storage-file.js?v=f4498b451f74157e"></script>
-<script src="js/data/backup.js?v=a6dfea22205cdfcb"></script>
+<script src="js/data/storage-idb.js?v=d15083901a122cdd"></script>
+<script src="js/data/storage-file.js?v=4a03bf5b5e2a7d81"></script>
+<script src="js/data/backup.js?v=226355330bcf7b7e"></script>
 <script src="js/data/seed.js?v=39c41fe6f922ccdd"></script>
-<script src="js/core/history.js?v=f75890e56094ccd1"></script>
+<script src="js/core/history.js?v=9297baac6dd766ec"></script>
 <script src="js/services/project-hierarchy.js?v=6f5e91ca19990916"></script>
-<script src="js/core/store.js?v=2457093d1f2c77de"></script>
-<script src="js/data/repositories.js?v=687daff43bf9934f"></script>
+<script src="js/core/store.js?v=d66fe45914d14ed0"></script>
+<script src="js/data/repositories.js?v=df9fa25ce290c01f"></script>
 <!-- Services -->
-<script src="js/services/validation.js?v=ec3908f9e168d23a"></script>
+<script src="js/services/validation.js?v=12428634b0d09f1e"></script>
 <script src="js/services/progress.js?v=f7c94873465a0d0a"></script>
 <script src="js/services/program-progress.js?v=62be945569468032"></script>
 <script src="js/services/dependencies.js?v=68910ac46dec4793"></script>
-<script src="js/services/filter-engine.js?v=dab876a2abac2436"></script>
+<script src="js/services/filter-engine.js?v=9f49b82f26b253af"></script>
 <script src="js/services/report-engine.js?v=1df3820c884c7de1"></script>
 <script src="js/services/export.js?v=6aa7c5bbe078e3c5"></script>
 <script src="js/services/sync.js?v=b763adad8b55e455"></script>
 <script src="js/services/network.js?v=ee950253fc2bf285"></script>
-<script src="js/cloud-config.js?v=d879c35e1fe57c65"></script>
+<script src="js/cloud-config.js?v=b3325b3dacadd57b"></script>
 <script src="js/services/sync-mirror.js?v=e48b890b5ac2d0b0"></script>
-<script src="js/services/sync-firestore.js?v=d050bd1de2deab2b"></script>
+<script src="js/services/sync-firestore.js?v=f8db1b08c4335225"></script>
 <!-- Infrastructure -->
 <script src="js/core/registry.js?v=939fb345b8390ac9"></script>
 <script src="js/core/router.js?v=2abadae447770745"></script>
 <!-- UI toolkit -->
 <script src="js/ui/dom.js?v=205900fb0edcd0e8"></script>
-<script src="js/ui/modal.js?v=d883d2cd5b7a14a3"></script>
+<script src="js/ui/modal.js?v=240e7ac2ac120d80"></script>
 <script src="js/ui/toast.js?v=c79dffaf754cc2e1"></script>
-<script src="js/ui/loading-box.js?v=7587fb7ae16c1af0"></script>
+<script src="js/ui/loading-box.js?v=47b21b90f0323f19"></script>
 <script src="js/ui/dropdown.js?v=52c5e1416d86786d"></script>
 <script src="js/ui/form-builder.js?v=2df6bac1d69a28b3"></script>
 <script src="js/ui/table.js?v=128ce5d0901bbdd4"></script>
 <script src="js/ui/tree.js?v=4b304d5fef3c5ae0"></script>
 <script src="js/ui/charts.js?v=11cf1b8b4782191f"></script>
-<script src="js/ui/format.js?v=1f3a24c7f6807453"></script>
-<script src="js/ui/entity-editors.js?v=32c32fb07bb49ec0"></script>
-<script src="js/ui/sync-conflicts.js?v=5101df1addad051d"></script>
+<script src="js/ui/format.js?v=42a533ead51beabd"></script>
+<script src="js/ui/entity-editors.js?v=98fe3c6df4276902"></script>
+<script src="js/ui/sync-conflicts.js?v=ff0640fb5e15b305"></script>
 <script src="js/ui/field-types.js?v=86d2a3d5018ab875"></script>
-<script src="js/ui/task-detail.js?v=d6a05aca82281eb6"></script>
-<script src="js/ui/task-filter.js?v=16105cd4d4b0801a"></script>
+<script src="js/ui/task-detail.js?v=4542760c32bc684c"></script>
+<script src="js/ui/task-filter.js?v=403075ca24289dfc"></script>
 <!-- Auth -->
-<script src="js/core/auth.js?v=81b1cb742df3024a"></script>
+<script src="js/core/auth.js?v=cb3e1cfe00e21b9d"></script>
 <script src="js/views/auth.js?v=4b098e395a7ee195"></script>
 <!-- Views -->
-<script src="js/views/dashboard.js?v=717bfc3712b97a9e"></script>
-<script src="js/views/projects.js?v=38b263cde87c6687"></script>
-<script src="js/views/tasks-table.js?v=5b26aadef78b6581"></script>
-<script src="js/views/tasks-kanban.js?v=e3214b82af2d6a21"></script>
-<script src="js/views/tasks-gantt.js?v=96ce2da746246938"></script>
+<script src="js/views/dashboard.js?v=83cc6d6a29d758c7"></script>
+<script src="js/views/projects.js?v=084a210d4fb21d2e"></script>
+<script src="js/views/tasks-table.js?v=67585877ac08ce13"></script>
+<script src="js/views/tasks-kanban.js?v=ca267f0bd6791563"></script>
+<script src="js/views/tasks-gantt.js?v=70770195be1df261"></script>
 <script src="js/views/tasks-calendar.js?v=3d09c18c56c08af5"></script>
-<script src="js/views/meetings.js?v=dfb43d5e3e943b8f"></script>
+<script src="js/views/meetings.js?v=990937163d05a066"></script>
 <script src="js/views/people.js?v=517ca1b2d135c671"></script>
-<script src="js/views/reports.js?v=9c885e9a5a931a45"></script>
+<script src="js/views/reports.js?v=16e8d82b7dca4561"></script>
   <script src="js/views/settings-accounts.js?v=f1c15437adb25d52"></script>
-<script src="js/views/settings.js?v=87f84fbbf225223c"></script>
-  <script src="js/views/activity.js?v=068a02f17a03285b"></script>
+<script src="js/views/settings.js?v=e188f96cd826ca63"></script>
+  <script src="js/views/activity.js?v=567d2cbcbcdf3f56"></script>
 <!-- App bootstrap -->
-<script src="js/core/app.js?v=c06790cbfb3b858e"></script>
-<script src="js/main.js?v=5a901c1cc0c732c1"></script>
+<script src="js/ui/notifications.js?v=63700d8afa8afe50"></script>
+<script src="js/core/app.js?v=37329c1e4d2b9973"></script>
+<script src="js/main.js?v=af83510551b7a35b"></script>
 </body>
 </html>

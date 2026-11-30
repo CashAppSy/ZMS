@@ -16,7 +16,7 @@
     var projects = data.projects || [];
     var people = data.people || [];
     var today = PMS.utils.todayISO();
-    var weekEnd = PMS.utils.toISODate(new Date(Date.now() + 7 * 86400000));
+    var personId = (PMS.auth.currentUser() || {}).personId;
     var doneKey = findDoneKey("task");
 
     // Every TASK number on this screen counts main tasks only. A breakdown task
@@ -29,8 +29,9 @@
     var tasks = tasks.filter(function (tsk) { return !tsk.parentTaskId; });
 
     var totalTasks = tasks.length;
-    var overdue = tasks.filter(function (tsk) { return tsk.dueDate && tsk.dueDate < today && tsk.status !== doneKey; });
-    var dueThisWeek = tasks.filter(function (tsk) { return tsk.dueDate && tsk.dueDate >= today && tsk.dueDate <= weekEnd; });
+    var mineToday = PMS.filterEngine.dashboardTasks(tasks, "mine", personId, today);
+    var overdue = PMS.filterEngine.dashboardTasks(tasks, "overdue", personId, today);
+    var dueThisWeek = PMS.filterEngine.dashboardTasks(tasks, "week", personId, today);
     var activeProjects = projects.filter(function (p) { return p.status === "active"; });
 
     // Progress for the bar drawn on every row, children included: a parent's
@@ -76,8 +77,9 @@
     var kpis = h("div.kpi-grid");
     addKpi(kpis, t("dashboard.kpiProjects"), projects.length, t("dashboard.activeProjects") + " " + activeProjects.length);
     addKpi(kpis, t("dashboard.kpiTasks"), totalTasks, t("dashboard.kpiAvgProgress") + ": " + PMS.utils.pct(avg));
-    addKpi(kpis, t("dashboard.kpiOverdue"), overdue.length, overdue.length ? t("projects.late") : t("dashboard.noLate"), overdue.length ? "danger" : "ok");
-    addKpi(kpis, t("dashboard.kpiDueThisWeek"), dueThisWeek.length, "");
+    addKpi(kpis, t("dashboard.kpiOverdue"), overdue.length, overdue.length ? t("projects.late") : t("dashboard.noLate"), overdue.length ? "danger" : "ok", "overdue");
+    addKpi(kpis, t("dashboard.kpiDueThisWeek"), dueThisWeek.length, "", "", "week");
+    addKpi(kpis, t("dashboard.mineToday"), mineToday.length, "", "", "mine");
 
     var root = h("div");
 
@@ -139,8 +141,10 @@
     container.appendChild(root);
   }
 
-  function addKpi(grid, label, value, sub, cls) {
-    var card = h("div.card.kpi-card");
+  function addKpi(grid, label, value, sub, cls, scope) {
+    var card = scope
+      ? h("a.card.kpi-card.task-scope-link", { attrs: { href: "#/tasks?scope=" + scope } })
+      : h("div.card.kpi-card");
     card.appendChild(h("div.kpi-label", { text: label }));
     card.appendChild(h("div.kpi-value" + (cls ? "." + cls : ""), { text: String(value) }));
     card.appendChild(h("div.kpi-sub", { text: sub || "" }));
@@ -232,7 +236,7 @@
   function overdueRow(list) {
     return list.map(function (tsk) {
       var row = h("div.project-progress-row");
-      row.appendChild(h("span.pp-name.u-ellipsis", { text: tsk.title }));
+      row.appendChild(h("span.pp-name", { text: tsk.title }));
       row.style.cursor = "pointer";
       row.addEventListener("click", function () { openTask(tsk); });
       row.appendChild(h("span.badge", { text: tsk.dueDate || "", style: { background: "var(--danger-soft)", color: "var(--danger)" } }));
@@ -243,7 +247,7 @@
   function upcomingRow(list) {
     return list.map(function (tsk) {
       var row = h("div.project-progress-row");
-      row.appendChild(h("span.pp-name.u-ellipsis", { text: tsk.title }));
+      row.appendChild(h("span.pp-name", { text: tsk.title }));
       row.style.cursor = "pointer";
       row.addEventListener("click", function () { openTask(tsk); });
       var statusColor = statusColorOf(tsk.status);
@@ -271,7 +275,7 @@
     return s ? s.color : "#6b7280";
   }
 
-  function openTask(tsk) { PMS.router.navigate("/tasks"); }
+  function openTask(tsk) { PMS.taskDetail.open(tsk.id); }
 
   var view = {
     id: "dashboard",

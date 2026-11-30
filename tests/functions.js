@@ -41,3 +41,42 @@ test('the last active administrator cannot be disabled and legacy active admins 
  await f.adminSetActive.run({uid:'admin',active:false},{auth:{uid:'admin'}});
  assert.equal(profiles.get('admin').active,false);assert.equal(authUpdates[0].patch.disabled,true);
 });
+
+test('task notifications deduplicate events and release blocked dependents for active recipients',async()=>{
+ const rows=new Map(Object.entries({
+  'zms_auth_users/assignee':{role:'member',personId:'owner'},
+  'zms_auth_users/disabled':{role:'member',personId:'owner',active:false},
+  'zms_auth_users/manager':{role:'manager',personId:'manager'},
+  'zms_projects/project':{managerId:'manager'},
+  'zms_notification_devices/mock-fcm:token':{uid:'assignee'},
+  'zms_tasks/a':{title:'First',status:'done',assignees:['owner'],projectId:'project'},
+  'zms_tasks/b':{title:'Second',status:'todo',assignees:['owner'],dependencies:[{id:'a',type:'FS',lag:0}]}
+ }));
+ function snap(key,data){return {id:key.split('/').at(-1),exists:data!==undefined,data:()=>data};}
+ function query(path,predicate=()=>true){
+  return {get:async()=>({docs:[...rows].filter(([key,value])=>key.startsWith(path+'/')&&key.split('/').length===path.split('/').length+1&&predicate(value)).map(([key,value])=>snap(key,value))}),
+   where:(field,op,value)=>query(path,row=>op==='=='?row[field]===value:row[field]<value),
+   doc:id=>ref(path+'/'+id)};
+ }
+ function ref(key){
+  return {get:async()=>snap(key,rows.get(key)),collection:name=>query(key+'/'+name),create:async value=>{
+   if(rows.has(key))throw Object.assign(new Error('duplicate'),{code:6});
+   rows.set(key,value);
+  }};
+ }
+ const pushes=[];
+ const admin={firestore:{FieldValue:{serverTimestamp:()=> 'server-time'}},messaging:()=>({send:async payload=>pushes.push(payload)})};
+ const functions={runWith:()=>({firestore:{document:()=>({onWrite:handler=>handler})}}),
+  pubsub:{schedule:()=>({timeZone:()=>({onRun:handler=>handler})})}};
+ const f=functionsRequire('./notifications')(functions,admin,{doc:ref,collection:query});
+ const after=rows.get('zms_tasks/a');
+ const event={before:snap('zms_tasks/a',{...after,status:'inprogress'}),after:snap('zms_tasks/a',after)};
+ await f.taskInboxEvents(event,{eventId:'finish-a'});
+ await f.taskInboxEvents(event,{eventId:'finish-a'});
+ const inbox=uid=>[...rows].filter(([path])=>path.startsWith('zms_notification_inboxes/'+uid+'/')).map(([,data])=>data);
+ assert.deepEqual(inbox('assignee').map(item=>item.kind),['statusChanged','unblocked']);
+ assert.deepEqual(inbox('manager').map(item=>item.kind),['statusChanged']);
+ assert.deepEqual(inbox('disabled'),[]);
+ assert.equal(pushes.length,2);
+ assert.ok(pushes.every(payload=>!JSON.stringify(payload).includes('Second')&&!JSON.stringify(payload).includes('First')));
+});

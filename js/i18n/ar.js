@@ -7,7 +7,42 @@
 
   PMS.i18nFiles.ar = {
     app: { name: "برنامج رقمي" },
+    notifications: {
+      deviceInstallationAuthFailed: "رفض Google مصادقة تسجيل الجهاز بعد تجديدها. ما زال مركز الإشعارات متاحًا داخل ZMS.",
+      finishRegistration: "إكمال تسجيل الجهاز",
+      permissionGrantedNeedsRegistration: "الإذن ممنوح في المتصفح. أكمل تسجيل الجهاز لاستقبال التنبيهات.",
+      registeringDevice: "جارٍ تسجيل الجهاز…",
+      deviceRegistrationFailed: "الإذن ممنوح، لكن تعذّر تسجيل الجهاز. جرّب مرة أخرى.",
+      deviceRegistrationDenied: "الإذن ممنوح، لكن Firestore رفضت تسجيل الجهاز. راجع صلاحيات المشروع.",
+      pushWorkerNotReady: "الإذن ممنوح، لكن خدمة الإشعارات لم تبدأ. حدّث الصفحة وحاول مجددًا.",
+      deviceSettings: "إعدادات إشعارات الجهاز",
+      deviceActive: "الإشعارات مفعّلة على هذا الجهاز.",
+      deviceInactive: "الإشعارات متوقفة على هذا الجهاز.",
+      enablePrompt: "فعّل إشعارات الجهاز لتصلك تحديثات المهام.",
+      permissionBlocked: "الإشعارات محظورة. اسمح بها من إعدادات الموقع في المتصفح، ثم عد إلى التطبيق.",
+      unsupported: "إشعارات الجهاز غير مدعومة هنا. على iPhone افتح التطبيق من أيقونته على الشاشة الرئيسية.",
+      dismissPrompt: "لاحقًا",
+      title: "الإشعارات",
+      loading: "جارٍ التحميل…",
+      empty: "لا توجد إشعارات بعد",
+      error: "تعذّر عرض الإشعارات. تحقّق من الاتصال وحاول مجددًا.",
+      markRead: "وضع علامة كمقروء",
+      openTask: "فتح المهمة",
+      added: "أُضيفت مهمة",
+      updated: "تم تعديل مهمة",
+      deleted: "حُذفت مهمة",
+      statusChanged: "تغيّرت حالة مهمة",
+      overdue: "تأخرت مهمة",
+      unblocked: "أصبحت المهمة متاحة",
+      enablePush: "تفعيل إشعارات الجهاز",
+      enablePushDone: "تم تفعيل إشعارات الجهاز",
+      disablePush: "إيقاف إشعارات الجهاز",
+      disablePushDone: "تم إيقاف إشعارات الجهاز",
+      pushError: "إشعارات الجهاز غير متاحة أو محظورة في هذا المتصفح.",
+    },
     nav: {
+      showMenu: "إظهار القائمة", hideMenu: "طي القائمة",
+      openSidebar: "توسيع القائمة الجانبية", closeSidebar: "طي القائمة الجانبية",
       dashboard: "لوحة المعلومات",
       projects: "الركائز",
       tasks: "المهام",
@@ -52,6 +87,7 @@
       sensitiveForbidden: "هذا الإجراء متاح للأدمن فقط."
     },
     dashboard: {
+      mineToday: "مهامي اليوم",
       title: "لوحة المعلومات",
       kpiProjects: "الركائز", kpiTasks: "المهام",
       kpiOverdue: "مهام متأخرة", kpiDueThisWeek: "مستحقة هذا الأسبوع",
@@ -130,6 +166,8 @@
       openPillar: "فتح {name}"
     },
     tasks: {
+      cardLayout: "عرض البطاقات",
+      moreCards: "عرض المزيد من المهام", noCards: "لا توجد مهام مطابقة",
       title: "المهام", newTask: "مهمة جديدة", editTask: "تعديل مهمة",
       title: "العنوان", project: "الركيزة", subTasks: "مهام فرعية",
       childTasks: "مهام التفصيل",
@@ -285,6 +323,11 @@
       personCreateHint: "يُنشأ الشخص في صفحة الأشخاص ويُحدَّد هنا مباشرة."
     },
     reports: {
+      weeklySummary: "ملخص المهام الأسبوعي",
+      allProjects: "جميع المشاريع",
+      weeklyDone: "مهام مكتملة موعدها خلال الأيام السبعة المقبلة",
+      weeklyLate: "المهام المتأخرة",
+      weeklyBlocked: "مهام متوقفة بسبب التبعيات",
       title: "التقارير",
       report_projectStatus: "الحالة العامة للركائز",
       report_taskStatus: "المهام حسب الحالة",
@@ -348,6 +391,7 @@
       }
     },
     save: {
+      cloudConfirmed: "تم تأكيد آخر رفع إلى السحابة",
       cloudPending: "محفوظ محليًا — بانتظار المزامنة",
       cloudFailed: "محفوظ محليًا — تعذرت المزامنة", cloudPartial: "محفوظ محليًا — مزامنة جزئية",
       saved: "تم الحفظ", saving: "جارٍ الحفظ...", error: "خطأ في الحفظ", local: "محفوظ محليًا",
@@ -356,6 +400,7 @@
     search: { placeholder: "بحث...", placeholderTasks: "بحث في المهام..." },
     validation: {
       required: "هذا الحقل مطلوب",
+      startDateRequired: "تاريخ البدء مطلوب لإضافة المهمة",
       invalidDate: "تاريخ غير صالح",
       endBeforeStart: "تاريخ النهاية قبل تاريخ البداية",
       invalidEmail: "بريد إلكتروني غير صالح",
@@ -382,6 +427,7 @@
     },
     sync: { synced: "مزامنة تلقائية: تم تحديث البيانات من الملف" },
     activity: {
+      loading: "جارٍ تحميل سجل النشاط…", loadFailed: "تعذّر تحميل سجل النشاط.", loadMore: "تحميل المزيد",
       title: "سجل النشاطات",
       empty: "لا توجد نشاطات بعد — ستظهر هنا التعديلات على المهام والركائز والأشخاص والأقسام.",
       export: "تصدير CSV",
@@ -480,6 +526,22 @@
       password: "كلمة المرور"
     },
     cloud: {
+      confirmingTaskSave: "بانتظار تأكيد الحفظ في السحابة…",
+      taskSaveConfirmed: "تم تأكيد الحفظ في السحابة.",
+      taskSaveRecovered: "تم التحقق من الطلب السابق. راجع البيانات الحالية قبل إرسال تعديل جديد.",
+      taskSaveUnknown: "لم نتمكن من تأكيد النتيجة. حاول مجددًا للتحقق من الطلب السابق.",
+      taskSaveConflict: "تغيّرت بيانات المهمة في السحابة. حدّث المهمة ثم أعد المحاولة.",
+      taskSaveRejected: "تعذّر حفظ التعديل في السحابة. بقيت البيانات المعروضة كما هي.",
+      statusBlockedRemotely: "تعذّر تغيير الحالة لأن مهمة سابقة أو فرعية ما زالت تمنع الانتقال في السحابة.",
+      readingConfirmed: "جارٍ جلب البيانات المؤكدة من السحابة…",
+      confirmedReadFailed: "تعذّر جلب بيانات السحابة. تحقق من الاتصال ثم أعد المحاولة.",
+      statusUnknown: "نتيجة الحفظ غير مؤكدة. حاول مجددًا للتحقق من الطلب السابق.",
+      statusRecovered: "تأكد الحفظ السابق. تم تحديث المهمة من السحابة.",
+      confirmingStatus: "بانتظار تأكيد حفظ الحالة في السحابة…",
+      statusConfirmed: "تم حفظ الحالة في السحابة.",
+      statusNotConfirmed: "تعذّر تأكيد حفظ الحالة في السحابة. لم تُعتمد الحالة الجديدة على هذا الجهاز.",
+      statusChangedRemotely: "تغيّرت الحالة في السحابة. يجري تحديث المهمة.",
+      cloudOnlyConflict: "اعتمد نسخة السحابة لمتابعة العمل.",
       subtasksRulesRequired: "تعذر الوصول السحابي للمهام الفرعية. انشر قواعد Firestore المحدثة؛ تستمر مزامنة المهام الرئيسية.",
       conflictAction: "معالجة تعارضات المزامنة",
       noConflicts: "لا توجد تعارضات في المزامنة",

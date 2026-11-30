@@ -7,7 +7,7 @@
 (function (PMS) {
   "use strict";
 
-  var LS_KEY = "pms-backups";
+  var LS_KEY = PMS.storageKey("pms-backups");
   var backups = [];
 
   // SECURITY (ZMS-09): backups must not become a side-channel for stolen
@@ -42,7 +42,7 @@
      cloud list, and a snapshot that exists only locally is marked stale rather
      than presented as if it were shared.
      -------------------------------------------------------------------- */
-  var META_KEY = "pms-backups-meta";
+  var META_KEY = PMS.storageKey("pms-backups-meta");
 
   function cloudReady() {
     return !!(PMS.cloudsync && PMS.cloudsync.isEnabled && PMS.cloudsync.isEnabled() && adminOnly());

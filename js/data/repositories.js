@@ -187,11 +187,11 @@
   // does. Reads PMS.dependencies.blocking, so the row the user is looking at and
   // the rule that refuses the write always agree - the marker says Blocked
   // because that is exactly what is blocking it, per the link's own type.
-  function dependencyGate(task, nextStatus) {
+  function dependencyGate(task, nextStatus, data) {
     if (!task || !PMS.dependencies || !PMS.dependencies.blocking) return null;
     if (!nextStatus || nextStatus === task.status) return null;
     if (statusOrder(nextStatus) <= statusOrder(task.status)) return null;
-    var open = PMS.dependencies.blocking(PMS.store.data, task, nextStatus);
+    var open = PMS.dependencies.blocking(data || PMS.store.data, task, nextStatus);
     if (!open || !open.length) return null;
     return open;
   }
@@ -240,18 +240,30 @@
     return canViewRecord(collection, rec) ? rec : null;
   }
 
+  function commitRecord(collection, fn, desc) {
+    return collection === "tasks" || collection === "subtasks"
+      ? PMS.store.commitTaskMutation(fn, desc) : PMS.store.commit(fn, desc);
+  }
+
+  function confirmedResult(pending, result) {
+    return pending && typeof pending.then === "function"
+      ? pending.then(function (saved) { return saved ? result : { error: "cloud-save" }; })
+      : result;
+  }
+
   function add(collection, obj) {
     var now = new Date().toISOString();
     var record = U.deepClone(obj);
     record.id = record.id || PMS.ids.uuid();
     record.createdAt = record.createdAt || now;
     record.updatedAt = now;
-    PMS.store.commit(function (d) {
+    var pending = commitRecord(collection, function (d) {
       if (!Array.isArray(d[collection])) d[collection] = [];
       d[collection].push(record);
+      if (collection === "tasks" && record.linkedTaskIds) mirrorTaskLinks(d, record, []);
       if (LOGGED_COLLECTIONS.indexOf(collection) !== -1) pushLog(d, makeEntry(collection, record, "created"));
     }, "add-" + collection);
-    return record;
+    return confirmedResult(pending, record);
   }
 
   // Writes one dependency link into place. Module level because both
@@ -321,25 +333,58 @@
     var kept = PMS.dependencies.predecessors(t).filter(function (d) { return d.id !== predecessorId; });
     kept.push(dep);
     var result = PMS.repos.tasks.update(taskId, { dependencies: kept });
-    return result && result.error ? result : dep;
+    return result && typeof result.then === "function" ? result.then(function (saved) { return saved.error ? saved : dep; }) : result && result.error ? result : dep;
   }
 
   function update(collection, id, patch) {
     var record = find(collection, id);
     if (!record) return null;
     var prev = U.deepClone(record);
-    PMS.store.commit(function (d) {
+    var pending = commitRecord(collection, function (d) {
       var target = d[collection].find(function (x) { return x.id === id; });
       if (target) U.deepClone(patch) && Object.keys(patch || {}).forEach(function (k) {
         target[k] = U.deepClone(patch[k]);
       });
       if (target) target.updatedAt = new Date().toISOString();
+      if (target && collection === "tasks" && patch && patch.linkedTaskIds) mirrorTaskLinks(d, target, prev.linkedTaskIds || []);
       if (target) logUpdate(d, collection, prev, target, patch);
     }, "update-" + collection);
-    return record;
+    return confirmedResult(pending, record);
   }
 
   function set(collection, id, patch) { return update(collection, id, patch); }
+
+  function mirrorTaskLinks(data, task, previous) {
+    var selected = new Set(task.linkedTaskIds.filter(function (id) { return id && id !== task.id; }));
+    task.linkedTaskIds = Array.from(selected);
+    var touched = new Set(previous.concat(task.linkedTaskIds));
+    data.tasks.forEach(function (other) {
+      if (other.id === task.id || !touched.has(other.id)) return;
+      var links = other.linkedTaskIds || [];
+      if (links.includes(task.id) === selected.has(other.id)) return;
+      var before = U.deepClone(other);
+      other.linkedTaskIds = selected.has(other.id) ? links.concat(task.id) : links.filter(function (id) { return id !== task.id; });
+      other.updatedAt = U.nowISO();
+      logUpdate(data, "tasks", before, other, { linkedTaskIds: other.linkedTaskIds });
+    });
+  }
+
+  function changeTaskLink(taskId, otherId, addLink) {
+    if (!taskId || !otherId || taskId === otherId || !find("tasks", taskId) || (addLink && !find("tasks", otherId))) return false;
+    var pending = PMS.store.commitTaskMutation(function (data) {
+      [[taskId, otherId], [otherId, taskId]].forEach(function (pair) {
+        var task = data.tasks.find(function (row) { return row.id === pair[0]; });
+        if (!task) return;
+        var links = task.linkedTaskIds || [];
+        if (links.includes(pair[1]) === addLink) return;
+        var before = U.deepClone(task);
+        task.linkedTaskIds = addLink ? links.concat(pair[1]) : links.filter(function (id) { return id !== pair[1]; });
+        task.updatedAt = U.nowISO();
+        logUpdate(data, "tasks", before, task, { linkedTaskIds: task.linkedTaskIds });
+      });
+    }, "task-links");
+    return confirmedResult(pending, true);
+  }
 
   /* ---------- Entity-specific repositories ---------- */
 
@@ -439,14 +484,14 @@
           });
         }
         collect(id);
-        PMS.store.commit(function (d) {
+        var pending = PMS.store.commitTaskMutation(function (d) {
           var root = d.projects.find(function (p) { return p.id === id; });
           d.projects = d.projects.filter(function (p) { return toDelete.indexOf(p.id) === -1; });
           var taskIds = d.tasks.filter(function (t) { return toDelete.indexOf(t.projectId) !== -1; }).map(function (t) { return t.id; });
           removeTaskRecords(d, taskIds);
           if (root) pushLog(d, makeEntry("projects", root, "deleted"));
         }, "remove-project");
-        return true;
+        return confirmedResult(pending, true);
       },
       children: function (parentId) {
         return list("projects").filter(function (p) { return p.parentId === parentId; });
@@ -457,6 +502,13 @@
       all: function () { return visible("tasks"); },
       get: function (id) { return findVisible("tasks", id); },
       add: function (obj) {
+        var startDate = obj.startDate === undefined ? U.todayISO() : obj.startDate;
+        if (!PMS.validation.isCalendarDate(startDate)) {
+          var message = startDate ? "validation.invalidDate" : "validation.startDateRequired";
+          if (PMS.toast) PMS.toast.show(PMS.i18n.t(message), "error");
+          return { error: "startDate" };
+        }
+        obj.startDate = startDate;
         obj.parentTaskId = obj.parentTaskId || null;
         obj.meetingId = obj.meetingId || null;
         if (!Array.isArray(obj.linkedTaskIds)) obj.linkedTaskIds = [];
@@ -539,6 +591,10 @@
       // The one place a task status changes. Every screen funnels through here so the
       // "done means every sub-task is done" rule is enforced in one place and
       // the user gets told why it was refused.
+      cloudStatusAllowed: function (data, task, status) {
+        if (dependencyGate(task, status, data)) return false;
+        return status !== "done" || PMS.programProgress.canMarkTaskDone(data, task).ok;
+      },
       setStatus: function (id, status) {
         var rec = find("tasks", id);
         if (!rec) return { error: "notFound" };
@@ -558,6 +614,13 @@
             // Same shape as a refused update(), so callers only test `.error`.
             return { error: check.reason, open: check.open, titles: check.titles };
           }
+        }
+        if (PMS.cloudsync && PMS.cloudsync.requiresCloudConfirmation && PMS.cloudsync.requiresCloudConfirmation()) {
+          if (rec.status === status) return Promise.resolve(true);
+          var draft = Object.assign({}, rec, { status: status });
+          var audit = { activities: [] };
+          logUpdate(audit, "tasks", rec, draft, { status: status });
+          return PMS.cloudsync.saveTaskStatus(rec, status, audit.activities[0]);
         }
         return update("tasks", id, { status: status });
       },
@@ -583,12 +646,12 @@
             }
           });
         }
-        PMS.store.commit(function (d) {
+        var pending = PMS.store.commitTaskMutation(function (d) {
           var root = d.tasks.find(function (t) { return t.id === id; });
           removeTaskRecords(d, toDelete);
           if (root) pushLog(d, makeEntry("tasks", root, "deleted"));
         }, "remove-task");
-        return true;
+        return confirmedResult(pending, true);
       },
       forProject: function (projectId) {
         return visible("tasks").filter(function (t) { return t.projectId === projectId; });
@@ -648,7 +711,7 @@
         var kept = PMS.dependencies.predecessors(t).filter(function (d) { return d.id !== predecessorId; });
         if (kept.length === PMS.dependencies.predecessors(t).length) return false;
         var result = PMS.repos.tasks.update(taskId, { dependencies: kept });
-        return result && result.error ? result : true;
+        return result && typeof result.then === "function" ? result.then(function (saved) { return saved.error ? saved : true; }) : result && result.error ? result : true;
       },
       // Would linking predecessor -> task close a loop? Checked before the
       // write and re-checked over the stored data, so the editor can grey the
@@ -667,29 +730,10 @@
         return t && Array.isArray(t.linkedTaskIds) ? t.linkedTaskIds.length : 0;
       },
       link: function (taskId, otherId) {
-        if (!taskId || !otherId || taskId === otherId) return false;
-        var t = find("tasks", taskId);
-        var o = find("tasks", otherId);
-        if (!t || !o) return false;
-        if ((t.linkedTaskIds || []).indexOf(otherId) === -1) {
-          update("tasks", taskId, { linkedTaskIds: (t.linkedTaskIds || []).concat([otherId]) });
-        }
-        if ((o.linkedTaskIds || []).indexOf(taskId) === -1) {
-          update("tasks", otherId, { linkedTaskIds: (o.linkedTaskIds || []).concat([taskId]) });
-        }
-        return true;
+        return changeTaskLink(taskId, otherId, true);
       },
       unlink: function (taskId, otherId) {
-        var t = find("tasks", taskId);
-        if (!t) return false;
-        if ((t.linkedTaskIds || []).indexOf(otherId) !== -1) {
-          update("tasks", taskId, { linkedTaskIds: t.linkedTaskIds.filter(function (id) { return id !== otherId; }) });
-        }
-        var o = find("tasks", otherId);
-        if (o && (o.linkedTaskIds || []).indexOf(taskId) !== -1) {
-          update("tasks", otherId, { linkedTaskIds: o.linkedTaskIds.filter(function (id) { return id !== taskId; }) });
-        }
-        return true;
+        return changeTaskLink(taskId, otherId, false);
       }
     },
 
@@ -731,12 +775,12 @@
         return update("subtasks", id, patch);
       },
       remove: function (id) {
-        PMS.store.commit(function (d) {
+        var pending = PMS.store.commitTaskMutation(function (d) {
           var rec = d.subtasks.find(function (x) { return x.id === id; });
           d.subtasks = d.subtasks.filter(function (x) { return x.id !== id; });
           if (rec) pushLog(d, makeEntry("subtasks", rec, "deleted"));
         }, "remove-subtask");
-        return true;
+        return confirmedResult(pending, true);
       }
     },
 
@@ -774,13 +818,13 @@
       },
       // deleting a meeting never deletes its tasks: they stay in the Tasks tab
       remove: function (id) {
-        PMS.store.commit(function (d) {
+        var pending = PMS.store.commitTaskMutation(function (d) {
           var rec = d.meetings.find(function (m) { return m.id === id; });
           d.meetings = d.meetings.filter(function (m) { return m.id !== id; });
           (d.tasks || []).forEach(function (t) { if (t.meetingId === id) t.meetingId = null; });
           if (rec) pushLog(d, makeEntry("meetings", rec, "deleted"));
         }, "remove-meeting");
-        return true;
+        return confirmedResult(pending, true);
       },
       tasksOf: function (meetingId) {
         return visible("tasks").filter(function (t) { return t.meetingId === meetingId; });

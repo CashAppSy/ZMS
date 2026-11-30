@@ -1,0 +1,15 @@
+name = "zms-original-notifications"
+main = "index.mjs"
+compatibility_date = "2026-11-25"
+workers_dev = false
+preview_urls = false
+
+[vars]
+FIREBASE_PROJECT_ID = "test-d371d"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[observability.logs]
+enabled = true
+invocation_logs = true

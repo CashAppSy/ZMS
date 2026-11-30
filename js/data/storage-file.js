@@ -34,7 +34,7 @@
 
   function openHandleDB() {
     return new Promise(function (resolve, reject) {
-      var req = indexedDB.open("pms-fh", 1);
+      var req = indexedDB.open(PMS.storageKey("pms-fh"), 1);
       req.onupgradeneeded = function (e) {
         var d = e.target.result;
         if (!d.objectStoreNames.contains("handles")) d.createObjectStore("handles");

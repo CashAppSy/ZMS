@@ -20,20 +20,21 @@
       dependencies: "deps.title", assignees: "tasks.assignees", startDate: "tasks.startDate",
       dueDate: "tasks.dueDate", status: "common.status", plannedSubtasks: "projects.plannedSubtasks" };
     var pending = PMS.cloudsync.conflicts();
+    var cloudOnly = PMS.cloudsync.requiresCloudConfirmation && PMS.cloudsync.requiresCloudConfirmation();
     pending.forEach(function (conflict) {
       var box = h("div.card.sync-conflict-card");
-      var rec = conflict.local || conflict.remote || {};
+      var rec = (cloudOnly ? conflict.remote : conflict.local || conflict.remote) || {};
       box.appendChild(h("strong", { text: t("cloud.conflictTitle") + ": " + (rec.title || rec.name || t("common.name")) }));
-      box.appendChild(h("p", { text: t("cloud.conflictHint") }));
+      box.appendChild(h("p", { text: t(cloudOnly ? "cloud.cloudOnlyConflict" : "cloud.conflictHint") }));
       conflict.fields.forEach(function (field) {
         box.appendChild(h("p.sync-conflict-value", { text: (labels[field] ? t(labels[field]) : field) + ": "
-          + t("cloud.localVersion") + " " + valueText(field, (conflict.local || {})[field])
-          + " / " + t("cloud.remoteVersion") + " " + valueText(field, (conflict.remote || {})[field]) }));
+          + (cloudOnly ? "" : t("cloud.localVersion") + " " + valueText(field, (conflict.local || {})[field]) + " / ")
+          + t("cloud.remoteVersion") + " " + valueText(field, (conflict.remote || {})[field]) }));
       });
-      if (!conflict.local) box.appendChild(h("p", { text: t("cloud.localDeleted") }));
+      if (!cloudOnly && !conflict.local) box.appendChild(h("p", { text: t("cloud.localDeleted") }));
       if (!conflict.remote) box.appendChild(h("p", { text: t("cloud.remoteDeleted") }));
       var actions = h("div.u-flex", { style: { gap: "8px", flexWrap: "wrap" } });
-      [true, false].forEach(function (keepLocal) {
+      (cloudOnly ? [false] : [true, false]).forEach(function (keepLocal) {
         actions.appendChild(h("button.btn", { text: t(keepLocal ? "cloud.keepLocal" : "cloud.useRemote"),
           on: { click: function () {
             if (PMS.cloudsync.resolveConflict(conflict.key, keepLocal)) onResolved();

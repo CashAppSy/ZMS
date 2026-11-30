@@ -48,7 +48,7 @@
       PMS.auth.logout();
       PMS.router.navigate("/");
       hideShell();
-      PMS.authUI.show(showShell);
+      PMS.authUI.show(openWorkspace);
     } } });
     profile.appendChild(logoutBtn);
     sidebar.appendChild(profile);
@@ -59,11 +59,20 @@
     var sidebar = document.getElementById("sidebar");
     sidebar.innerHTML = "";
     // brand: the PM logo, swapped by theme (the light file is for light mode)
-    var brand = h("div.sidebar-brand");
+    var home = PMS.registry.homeRoute();
+    var brand = h("a.sidebar-brand", {
+      attrs: { href: "#" + home, "aria-label": t("app.name") + " — " + t(home === "/" ? "nav.dashboard" : "nav.tasks") },
+      on: { click: closeSidebarOnMobile }
+    });
     brand.appendChild(logoImage("brand-logo-img"));
     // the name sits under the logo, so it needs no horizontal room
     brand.appendChild(h("span.brand-name", { text: t("app.name") }));
     sidebar.appendChild(brand);
+    sidebar.appendChild(h("button.btn.sidebar-close", {
+      text: "× " + t("nav.hideMenu"),
+      attrs: { type: "button", "aria-label": t("nav.hideMenu"), title: t("nav.closeSidebar"), "aria-controls": "sidebar" },
+      on: { click: function () { setSidebarCollapsed(true); document.getElementById("sidebar-toggle").focus(); } }
+    }));
     var nav = h("nav.sidebar-nav", { attrs: { "aria-label": "Main" } });
     // only the tabs the signed-in role may open (a member gets tasks +
     // meetings and nothing else)
@@ -72,7 +81,7 @@
         dataset: { route: v.path },
         html: (v.icon ? "<span class='nav-icon'>" + PMS.utils.escapeHtml(v.icon) + "</span>" : "") + "<span>" + PMS.utils.escapeHtml(t(v.titleKey)) + "</span>"
       });
-      item.addEventListener("click", function () { PMS.router.navigate(item.dataset.route); });
+      item.addEventListener("click", function () { closeSidebarOnMobile(); PMS.router.navigate(item.dataset.route); });
       nav.appendChild(item);
     });
     sidebar.appendChild(nav);
@@ -87,10 +96,22 @@
   function buildTopbar() {
     var topbar = document.getElementById("topbar");
     topbar.innerHTML = "";
+    var notice = document.getElementById("notification-prompt");
+    if (!notice) {
+      notice = h("div.notification-prompt", { id: "notification-prompt", attrs: { hidden: "" } });
+      topbar.after(notice);
+    }
+    if (PMS.notifications) PMS.notifications.refreshPrompt();
 
-    // mobile menu toggle
-    var menuBtn = h("button.btn.btn-icon", { text: "☰", on: { click: toggleSidebar } });
+    var menuBtn = h("button.btn.sidebar-toggle", {
+      id: "sidebar-toggle", attrs: { type: "button", "aria-controls": "sidebar" },
+      on: { click: toggleSidebar }
+    }, [
+      h("span", { text: "☰", attrs: { "aria-hidden": "true" } }),
+      h("span.sidebar-toggle-label")
+    ]);
     topbar.appendChild(menuBtn);
+    setSidebarCollapsed(document.getElementById("sidebar").classList.contains("collapsed"));
 
     var title = h("div.topbar-title");
     PMS.bus.on("route:changed", function (info) {
@@ -113,7 +134,7 @@
     topbar.appendChild(searchWrap);
 
     // save indicator
-    var saveInd = h("div.save-indicator", { attrs: { id: "save-indicator", title: t("settings.saveIndicator") } });
+    var saveInd = h("div.save-indicator", { attrs: { id: "save-indicator", role: "status", title: t("settings.saveIndicator") } });
     saveInd.appendChild(h("span.dot"));
     saveLabel = h("span", { text: t("save.saved") });
     saveInd.appendChild(saveLabel);
@@ -123,6 +144,7 @@
     var undoBtn = h("button.btn.btn-sm.btn-ghost", { text: "↩", attrs: { title: t("common.undo") + " (Ctrl+Z)", id: "btn-undo" }, on: { click: function () { PMS.store.undo(); } } });
     var redoBtn = h("button.btn.btn-sm.btn-ghost", { text: "↪", attrs: { title: t("common.redo") + " (Ctrl+Y)", id: "btn-redo" }, on: { click: function () { PMS.store.redo(); } } });
     var actions = h("div.topbar-actions");
+    if (PMS.notifications && PMS.notifications.available()) actions.appendChild(PMS.notifications.button());
     actions.appendChild(undoBtn);
     actions.appendChild(redoBtn);
     // language toggle
@@ -171,10 +193,29 @@
     applyTheme(next);
   }
 
+  function setSidebarCollapsed(collapsed) {
+    document.getElementById("sidebar").classList.toggle("collapsed", collapsed);
+    var toggle = document.getElementById("sidebar-toggle");
+    if (!toggle) return;
+    var label = t(collapsed ? "nav.openSidebar" : "nav.closeSidebar");
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+    toggle.title = label;
+    toggle.querySelector(".sidebar-toggle-label").textContent = t(collapsed ? "nav.showMenu" : "nav.hideMenu");
+  }
+
   function toggleSidebar() {
-    var sb = document.getElementById("sidebar");
-    if (sb.classList.contains("collapsed")) sb.classList.remove("collapsed");
-    else sb.classList.add("collapsed");
+    var collapsed = !document.getElementById("sidebar").classList.contains("collapsed");
+    setSidebarCollapsed(collapsed);
+    if (!collapsed && window.matchMedia && window.matchMedia("(max-width: 720px)").matches) {
+      document.querySelector(".sidebar-close").focus();
+    }
+  }
+
+  function closeSidebarOnMobile() {
+    if (window.matchMedia && window.matchMedia("(max-width: 720px)").matches) {
+      setSidebarCollapsed(true);
+      document.getElementById("sidebar-toggle").focus();
+    }
   }
 
   function applyTheme(theme) {
@@ -370,6 +411,32 @@
     noteError("promise", ev.reason);
   });
 
+  function openWorkspace() {
+    if (!PMS.cloudsync || !PMS.cloudsync.requiresCloudConfirmation()) { showShell(); return; }
+    var authRoot = document.getElementById("auth-root");
+    var uid = PMS.auth.currentUser()?.cloudUid;
+    hideShell();
+    authRoot.style.display = "flex";
+    authRoot.replaceChildren(h("div.card.card-body", {
+      text: t("cloud.readingConfirmed"), attrs: { role: "status" }
+    }));
+    PMS.cloudsync.loadConfirmedWorkspace().then(function (loaded) {
+      if (PMS.auth.currentUser()?.cloudUid !== uid) return;
+      if (loaded) {
+        PMS.authUI.hide();
+        var shell = document.getElementById("app-shell");
+        if (shell) shell.style.display = "";
+        showShell();
+        return;
+      }
+      authRoot.replaceChildren(h("div.card.card-body.stack", [
+        h("p", { text: t("cloud.confirmedReadFailed"), attrs: { role: "status" } }),
+        h("button.btn.btn-primary", { text: t("common.retry"), on: { click: openWorkspace } }),
+        h("button.btn", { text: t("auth.logout"), on: { click: function () { PMS.auth.logout(); PMS.authUI.show(openWorkspace); } } })
+      ]));
+    });
+  }
+
   function showShell() {
     if (!started) { init(); return; }
     var shell = document.getElementById("app-shell");
@@ -415,7 +482,7 @@
     // whenever the session ends (logout), return to the login screen
     PMS.bus.on("auth:logout", function () {
       hideShell();
-      PMS.authUI.show(showShell);
+      PMS.authUI.show(openWorkspace);
     });
   }
 
@@ -434,10 +501,12 @@
       label.textContent = t("save.cloudPending"); indicator.title = t("save.cloudPending");
     } else {
       indicator.classList.remove("err");
-      label.textContent = t("save.saved"); indicator.title = t("settings.saveIndicator");
+      var synchronized = state.enabled && !!state.lastPushed;
+      label.textContent = t(synchronized ? "save.cloudConfirmed" : "save.local");
+      indicator.title = label.textContent;
     }
   }
   PMS.bus.on("cloud:state", showCloudSaveState);
 
-  PMS.app = { init: init, showShell: showShell, hideShell: hideShell, applyTheme: applyTheme, applyLocale: applyLocale };
+  PMS.app = { init: init, openWorkspace: openWorkspace, showShell: showShell, hideShell: hideShell, applyTheme: applyTheme, applyLocale: applyLocale };
 })(window.PMS);

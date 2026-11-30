@@ -19,6 +19,11 @@
   overflow-y: auto;
 }
 
+#sidebar .sidebar-close { display: none; }
+@media (min-width: 721px) {
+  #sidebar.collapsed { display: none; }
+}
+
 /* The logo is a 3.6:1 wordmark, so a 250px sidebar cannot fit it beside the
    app name (the name would truncate to "Digital P..."). The name therefore
    goes UNDER the logo, which needs no horizontal room. The vertical padding is
@@ -32,6 +37,7 @@
   gap: 3px;
   padding: var(--space-2) var(--space-4);
   color: var(--primary);
+  text-decoration: none;
   border-block-end: 1px solid var(--border);
 }
 
@@ -133,6 +139,15 @@
   padding-inline: var(--space-4);
 }
 
+#topbar .sidebar-toggle {
+  flex-shrink: 0;
+  gap: 6px;
+  white-space: nowrap;
+  font-weight: 700;
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
 .topbar-title {
   font-weight: 700;
   font-size: 1.05rem;
@@ -204,8 +219,23 @@
   }
   #sidebar.collapsed {
     --sidebar-hidden-offset: -100%;
+    visibility: hidden;
   }
-  #sidebar.collapsed + #main-col { /* no-op */ }
+  #sidebar .sidebar-close {
+    display: inline-flex;
+    align-self: flex-end;
+    margin: var(--space-2);
+  }
   #main-col { margin-inline-start: 0; }
   .search-box { display: none; }
 }
+.notification-prompt:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  background: var(--bg-elevated);
+  border-block-end: 1px solid var(--border);
+}
+.notification-prompt > span { flex: 1 1 16rem; }
