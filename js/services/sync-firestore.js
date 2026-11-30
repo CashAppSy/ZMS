@@ -1052,9 +1052,22 @@
   // Reference data still uses one Firestore document, but must merge within
   // a transaction: a stale client changing a task must not erase new people,
   // departments or status definitions written by another user.
+  function referenceRows(cname, rows) {
+    if (cname !== "savedFilters") return rows;
+    // Older clients stored unselected task filter controls as undefined.
+    return rows.map(function (row) {
+      var query = row.query;
+      if (!query || !Object.keys(query).some(function (key) { return query[key] === undefined; })) return row;
+      query = Object.assign({}, query);
+      Object.keys(query).forEach(function (key) {
+        if (query[key] === undefined) delete query[key];
+      });
+      return Object.assign({}, row, {query: query});
+    });
+  }
   function referenceUnchanged(cname, rows) {
     var baseline = mirrorFor(cname);
-    return Object.keys(baseline).length === rows.length && rows.every(function (row) {
+    return Object.keys(baseline).length === rows.length && referenceRows(cname, rows).every(function (row) {
       return baseline[row.id] && baseline[row.id].snapshot && mirrorStore.equal(baseline[row.id].snapshot, row);
     });
   }
@@ -1062,6 +1075,7 @@
     var ref = colRef(cname), baseline = mirrorFor(cname), merged;
     // A task edit must not read and rewrite all seven reference documents.
     if (referenceUnchanged(cname, localRows)) return Promise.resolve();
+    localRows = referenceRows(cname, localRows);
     return firestore.runTransaction(function (tx) {
       return tx.get(ref).then(function (snap) {
         var remoteRows = snap.exists && Array.isArray(snap.data().items) ? snap.data().items : [];
@@ -1090,14 +1104,16 @@
       Object.keys(baseline).forEach(function (id) { mirrorUpdates[id] = null; });
       merged.forEach(function (row) { mirrorUpdates[row.id] = recordTrack(cname, row); });
       // Preserve newer local changes made while the request was running.
-      if (mirrorStore.equal(PMS.store.data[cname], localRows)) {
+      var currentRows = referenceRows(cname, PMS.store.data[cname] || []);
+      if (mirrorStore.equal(currentRows, localRows)) {
         applying = true;
         try { PMS.store.commit(function (data) { data[cname] = PMS.utils.deepClone(merged); }, 'cloud-merge'); }
         finally { applying = false; }
       } else {
         // A newer local edit cannot make remote-only additions look deleted
         // on the next upload. Fold cloud fields into each still-present row.
-        var currentRows = PMS.utils.deepClone(PMS.store.data[cname] || []), mergeError = null;
+        currentRows = PMS.utils.deepClone(currentRows);
+        var mergeError = null;
         merged.forEach(function (remote) {
           var original = localRows.find(function (row) { return row.id === remote.id; });
           var index = currentRows.findIndex(function (row) { return row.id === remote.id; });
@@ -1594,7 +1610,7 @@
     COLLECTIONS.forEach(function (cname) {
       if (omitted[cname]) return;
       var incoming = remoteObj[cname] || [];
-      var existing = merged[cname] || [];
+      var existing = referenceRows(cname, merged[cname] || []);
       // Per-record collections carry a mirror of every id this device has
       // actually published, so "not in the mirror" means "the cloud has never
       // seen this record". Such a record must never be judged by the
@@ -1776,7 +1792,7 @@
     return COLLECTIONS.some(function (cname) {
       if (unavailableCollections[cname]) return false;
       if (WHOLE_COLS.indexOf(cname) !== -1 && (!hasContent || identity().role === "member")) return false;
-      var mirror = mirrorFor(cname), rows = local[cname] || [];
+      var mirror = mirrorFor(cname), rows = referenceRows(cname, local[cname] || []);
       if (APPEND_COLS.indexOf(cname) === -1 && Object.keys(mirror).some(function (id) {
         if (RECORD_COLS.indexOf(cname) !== -1 && !canDeleteMirroredRecord(mirror[id], idn)) return false;
         return !rows.some(function (record) { return record.id === id; });

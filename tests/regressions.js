@@ -592,6 +592,28 @@ test('reference dataset uploads retain remote additions and merge concurrent fie
  assert.equal(rows.length,2);assert.equal(rows.find(r=>r.id==='person').email,'remote@example.com');assert.equal(rows.find(r=>r.id==='person').name,'Local edit');
  }finally{await close();}
 });
+test('saved filters with unset local controls upload and retain concurrent remote edits', async () => {
+ const {p, documents, mirror, control, close} = await syncFixture();
+ try {
+  const key = 'zms_savedFilters/data';
+  const base = {id:'existing', name:'Original', query:{statusKey:'done'}};
+  const remote = {...base, query:{statusKey:'review'}};
+  const fresh = {id:'new', name:'My filters', query:{projectId:undefined, search:'work', lateOnly:false}};
+  mirror.setCollection('savedFilters', {existing:mirror.recordTrack('savedFilters', base)});
+  documents.set(key, {items:[remote]});
+  p.store.data.projects = [{id:'project', name:'Project'}];
+  p.store.data.savedFilters = [{...base, name:'Renamed', query:{...base.query, from:undefined}}, fresh];
+  control.beforeWrite = (path, value) => {
+   if (path !== key) return;
+   for (const row of value.items) assert.ok(Object.values(row.query).every(value => value !== undefined));
+  };
+  assert.equal(await p.cloudsync.push(), true);
+  const expected = [{...remote, name:'Renamed'}, {...fresh, query:{search:'work', lateOnly:false}}];
+  assert.deepEqual(documents.get(key).items, expected);
+  assert.deepEqual(p.store.data.savedFilters, expected);
+ } finally { await close(); }
+});
+
 test('reference dataset overlapping edits raise a conflict and preserve both copies',async()=>{
  const {p,documents,mirror,close}=await syncFixture();try{
  const base={id:'person',name:'Original',updatedAt:'1'};

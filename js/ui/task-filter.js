@@ -82,6 +82,9 @@
           criticalOnly: criticalCb.input.checked,
           mainOnly: mainCb.input.checked
         };
+        Object.keys(f).forEach(function (key) {
+          if (f[key] === undefined) delete f[key];
+        });
         opts.onApply && opts.onApply(f);
       } }
     }));
