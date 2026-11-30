@@ -87,5 +87,21 @@
     else if (!e.shiftKey && (document.activeElement === last || !current.modal.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
   }
 
-  PMS.modal = { open: open, close: close, get isOpen() { return !!current; }, get body() { return current && current.body; } };
+  function afterSave(result, onSaved) {
+    function accepted(value) { return value && !value.error; }
+    if (!result || typeof result.then !== "function") {
+      if (accepted(result)) onSaved(result);
+      return;
+    }
+    var dialog = current;
+    var buttons = dialog ? Array.from(dialog.modal.querySelectorAll(".modal-footer button:not(:disabled)")) : [];
+    buttons.forEach(function (button) { button.disabled = true; });
+    result.then(function (value) {
+      if (current === dialog && accepted(value)) onSaved(value);
+    }).finally(function () {
+      if (current === dialog) buttons.forEach(function (button) { button.disabled = false; });
+    });
+  }
+
+  PMS.modal = { open: open, close: close, afterSave: afterSave, get isOpen() { return !!current; }, get body() { return current && current.body; } };
 })(window.PMS);

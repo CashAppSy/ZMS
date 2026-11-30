@@ -179,7 +179,7 @@
       { key: "priority", label: t("common.priority"), type: "select", options: prios },
       // "+ person" popup: assign somebody who is not in the system yet
       { key: "assignees", label: t("tasks.assignees"), type: "multiselect", options: people.map(function (p) { return { label: p.name, value: p.id }; }), allowCreatePerson: true },
-      { key: "startDate", label: t("tasks.startDate"), type: "date" },
+      { key: "startDate", label: t("tasks.startDate"), type: "date", required: !taskId },
       { key: "dueDate", label: t("tasks.dueDate"), type: "date" },
       { key: "estimatedHours", label: t("tasks.estimated"), type: "number" },
       { key: "actualHours", label: t("tasks.actual"), type: "number" },
@@ -508,6 +508,7 @@
           });
           var vals = PMS.utils.deepClone(task || {});
           if (opts.defaults) Object.assign(vals, opts.defaults);
+          if (!isEdit && !vals.startDate) vals.startDate = PMS.utils.todayISO();
           if (task) Object.keys(task.customFields || {}).forEach(function (k) { vals["cf_" + k] = task.customFields[k]; });
           return PMS.forms.build(sch, vals);
         });
@@ -550,48 +551,27 @@
               };
               if (v.dependencies) payload.dependencies = v.dependencies;
             }
-            if (isEdit) {
-              if (restricted) {
-                // status-only path: gate with the status permission
-                if (PMS.auth && !PMS.auth.canChangeStatus(task)) { deny(); return; }
-                var statusOnly = PMS.repos.tasks.setStatus(task.id, payload.status);
-                if (statusOnly && statusOnly.error) { PMS.modal.close(); return; }
-              } else {
-                if (!PMS.auth || PMS.auth.canEditTask(task)) {
-                  var saved = PMS.repos.tasks.update(task.id, payload);
-                  // A refused "done" (open sub-tasks) is reported by the repo and
-                  // nothing was written, so keep the form open with the user's input.
-                  if (saved && saved.error) return;
-                }
-                else { deny(); return; }
-                // task-to-task links are stored on BOTH sides, so apply the diff
-                applyLinkDiff(task, v.linkedTaskIds || []);
-              }
+            var result;
+            if (isEdit && restricted) {
+              if (PMS.auth && !PMS.auth.canChangeStatus(task)) { deny(); return; }
+              result = PMS.repos.tasks.setStatus(task.id, payload.status);
             } else {
-              if (!PMS.auth || PMS.auth.canCreateTask(payload.projectId)) {
-                var created = PMS.repos.tasks.add(payload);
-                if (!created || created.error) return;
-                (v.linkedTaskIds || []).forEach(function (id) { PMS.repos.tasks.link(created.id, id); });
-              } else { deny(); return; }
+              payload.linkedTaskIds = v.linkedTaskIds || [];
+              if (isEdit) {
+                if (PMS.auth && !PMS.auth.canEditTask(task)) { deny(); return; }
+                result = PMS.repos.tasks.update(task.id, payload);
+              } else {
+                if (PMS.auth && !PMS.auth.canCreateTask(payload.projectId)) { deny(); return; }
+                result = PMS.repos.tasks.add(payload);
+              }
             }
-            PMS.modal.close();
-            if (opts.onSaved) opts.onSaved(payload);
+            PMS.modal.afterSave(result, function () {
+              PMS.modal.close();
+              if (opts.onSaved) opts.onSaved(payload);
+            });
           }
         }
       ])
-    });
-  }
-
-  // Keeps both sides of a task-to-task link in step after the editor saved
-  // the picked list (added links are mirrored, removed links are dropped).
-  function applyLinkDiff(task, nextIds) {
-    var prev = (task.linkedTaskIds || []).slice();
-    var next = nextIds.filter(function (id, i) { return id && id !== task.id && nextIds.indexOf(id) === i; });
-    next.forEach(function (id) {
-      if (prev.indexOf(id) === -1) PMS.repos.tasks.link(task.id, id);
-    });
-    prev.forEach(function (id) {
-      if (next.indexOf(id) === -1) PMS.repos.tasks.unlink(task.id, id);
     });
   }
 

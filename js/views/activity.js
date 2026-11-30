@@ -31,8 +31,7 @@
     try { return d.toLocaleString(); } catch (e) { return iso; }
   }
 
-  function exportCSV() {
-    var entries = PMS.activity.entries();
+  function exportCSV(entries) {
     var labels = { at: t("activity.at"), actor: t("activity.user"), entity: t("activity.entity"), entityName: t("activity.entityName"), action: t("activity.action"), detail: t("activity.detail") };
     var rows = entries.slice().reverse().map(function (e) {
       return {
@@ -47,6 +46,25 @@
     PMS.exportService.downloadCSV("activity-log-" + PMS.utils.toISODate(new Date()) + ".csv", rows, ["at", "actor", "entity", "entityName", "action", "detail"], labels);
   }
 
+  async function exportLog(button, entries) {
+    if (!PMS.cloudsync?.usesPagedActivity()) { exportCSV(entries); return; }
+    button.disabled = true;
+    try {
+      var cursor = null, rows = [];
+      do {
+        var page = await PMS.cloudsync.activityPage(cursor);
+        rows = rows.concat(page.rows);
+        cursor = page.cursor;
+      } while (cursor.some(Boolean));
+      rows.sort(function (a, b) { return String(b.at || "").localeCompare(String(a.at || "")); });
+      exportCSV(rows);
+    } catch (error) {
+      PMS.toast.show(t("activity.loadFailed"), "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function clearLog(container) {
     PMS.modal.open({
       title: t("activity.clear"),
@@ -54,10 +72,17 @@
       footer: [
         { label: t("common.cancel"), onClick: function () { PMS.modal.close(); } },
         { label: t("activity.clear"), class: "btn-danger", onClick: function () {
-          PMS.activity.clear();
           PMS.modal.close();
-          PMS.toast.show(t("activity.cleared"), "success");
-          render(container);
+          if (!PMS.cloudsync?.usesPagedActivity()) {
+            PMS.activity.clear();
+            PMS.toast.show(t("activity.cleared"), "success");
+            render(container);
+            return;
+          }
+          PMS.cloudsync.clearCloudActivity().then(function () {
+            PMS.toast.show(t("activity.cleared"), "success");
+            if (PMS.router.current === "/activity") render(container);
+          }).catch(function () { PMS.toast.show(t("cloud.pushFail"), "error"); });
         } }
       ]
     });
@@ -84,6 +109,27 @@
   function render(container) {
     if (container._activityObserver) { container._activityObserver.disconnect(); container._activityObserver = null; }
     container.innerHTML = "";
+    if (PMS.cloudsync?.usesPagedActivity()) {
+      var rows = [], cursor = null, loading = false;
+      function load() {
+        if (loading) return;
+        loading = true;
+        draw(container, rows, null, t("activity.loading"));
+        var current = container.firstChild;
+        PMS.cloudsync.activityPage(cursor).then(function (page) {
+          if (PMS.router.current !== "/activity" || container.firstChild !== current) return;
+          rows = rows.concat(page.rows).sort(function (a, b) { return String(b.at || "").localeCompare(String(a.at || "")); });
+          cursor = page.cursor;
+          draw(container, rows, cursor.some(Boolean) ? load : null);
+        }).catch(function () {
+          if (PMS.router.current === "/activity" && container.firstChild === current) {
+            draw(container, rows, load, t("activity.loadFailed"));
+          }
+        }).finally(function () { loading = false; });
+      }
+      load();
+      return;
+    }
     var entries = PMS.activity.entries();
     draw(container, entries);
     // Account/security events live in the cloud, not in the synced dataset, so
@@ -99,7 +145,7 @@
     }
   }
 
-  function draw(container, entries) {
+  function draw(container, entries, loadMore, status) {
     if (container._activityObserver) { container._activityObserver.disconnect(); container._activityObserver = null; }
 
     var head = h("div.card");
@@ -109,7 +155,7 @@
     left.appendChild(h("span.badge", { text: String(entries.length) }));
     headRow.appendChild(left);
     var actions = h("div.u-flex", { style: { gap: "8px" } });
-    actions.appendChild(h("button.btn.btn-sm", { text: t("activity.export"), on: { click: exportCSV } }));
+    actions.appendChild(h("button.btn.btn-sm", { text: t("activity.export"), disabled: !entries.length, on: { click: function (event) { exportLog(event.currentTarget, entries); } } }));
     actions.appendChild(h("button.btn.btn-sm.btn-danger", { text: t("activity.clear"), on: { click: function () { clearLog(container); } } }));
     headRow.appendChild(actions);
     head.appendChild(h("div.card-body", [headRow]));
@@ -118,7 +164,7 @@
     root.appendChild(head);
 
     var body = h("div.act-list");
-    if (!entries.length) {
+    if (!entries.length && !status) {
       body.appendChild(h("div.empty-state", [h("div", { text: t("activity.empty") })]));
     } else {
       if (!window.IntersectionObserver) entries.forEach(function (e) { body.appendChild(entryRow(e)); });
@@ -139,6 +185,8 @@
       }
     }
     root.appendChild(body);
+    if (status) root.appendChild(h("p", { text: status, attrs: { role: "status" } }));
+    if (loadMore) root.appendChild(h("button.btn.btn-sm", { text: t("activity.loadMore"), on: { click: loadMore } }));
 
     container.replaceChildren(root);
   }

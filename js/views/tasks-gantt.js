@@ -330,8 +330,11 @@ if (PMS.dependencies.isCritical(netAnalysis, tsk.id)) labelCell.classList.add("i
         window.removeEventListener("pointermove", move);
         window.removeEventListener("pointerup", up);
         if (bar._temp) {
-          PMS.repos.tasks.update(tsk.id, { startDate: bar._temp.s, dueDate: bar._temp.e });
+          var saved = PMS.repos.tasks.update(tsk.id, { startDate: bar._temp.s, dueDate: bar._temp.e });
           bar._temp = null;
+          if (saved && typeof saved.then === "function") {
+            bar.style.left = (Math.round((origStart - min) / DAY) * zoom) + "px";
+          }
         }
       }
       window.addEventListener("pointermove", move);
@@ -382,22 +385,16 @@ if (PMS.dependencies.isCritical(netAnalysis, tsk.id)) labelCell.classList.add("i
         (edge.dep.lag ? " " + (edge.dep.lag > 0 ? "+" : "") + edge.dep.lag + "d" : "") + ")" +
         (broken ? " — " + t("deps.broken") : "");
 
-      // Route around the bars when the successor starts before the predecessor
-      // ends, the way every gantt tool does: a curve straight through the two
-      // bars would hide them.
-      var d;
-      if (x2 < x1 + 16) {
-        // The successor starts before the predecessor ends, so a straight run
-        // would go backwards through both bars. Route it out to the side, down
-        // and back in from the right, so the head still points into the bar: the
-        // last segment has to travel towards x2, not away from it, or the
-        // arrowhead lands short of the target and faces the wrong way.
-        var dip = 14;
-        d = "M " + x1 + " " + y1 + " h " + dip + " V " + y2 + " H " + (x2 + dip) +
-          " a " + dip + " " + (dip / 2) + " 0 0 1 " + (-dip) + " " + (dip / 2);
-      } else {
-        d = "M " + x1 + " " + y1 + " H " + (x1 + 8) + " C " + (x1 + 18) + " " + y1 + ", " + (x2 - 18) + " " + y2 + ", " + (x2 - 8) + " " + y2 + " H " + x2;
-      }
+      // Leave and enter each bar from the side represented by the link type.
+      // Route horizontally between rows so nearby or overlapping bars keep
+      // an arrowhead centered exactly on the target edge.
+      var fromStart = edge.type === "SS" || edge.type === "SF";
+      var toStart = edge.type === "FS" || edge.type === "SS";
+      var exitX = Math.max(0, x1 + (fromStart ? -8 : 8));
+      var entryX = Math.max(0, x2 + (toStart ? -8 : 8));
+      var midY = (y1 + y2) / 2;
+      var d = "M " + x1 + " " + y1 + " H " + exitX + " V " + midY
+        + " H " + entryX + " V " + y2 + " L " + x2 + " " + y2;
       // Every arrow is given its own markerhead by attribute. The attribute is
       // spelled "marker-end": written as markerEnd it is dropped as an unknown
       // property, which is why the arrows used to arrive headless.

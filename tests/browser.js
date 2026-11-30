@@ -31,6 +31,101 @@ const server = http.createServer((req,res)=>{
     const users=PMS.utils.deepClone(PMS.store.data.users),data=PMS.seed.build();data.users=users;
     PMS.store.setData(data);PMS.authUI.hide();PMS.app.init();
   });
+  await page.evaluate(() => { PMS.router.navigate('/'); PMS.router.handle(); });
+  assert.equal(await page.locator('.task-scope-link').count(), 3);
+  await page.locator('.task-scope-link[href="#/tasks?scope=overdue"]').click();
+  await page.waitForFunction(() => PMS.router.params.scope === 'overdue');
+  await page.locator('.toolbar a[href="#/tasks"]').click();
+  await page.waitForFunction(() => PMS.router.current === '/tasks');
+  const sidebarToggle = page.locator('#sidebar-toggle');
+  const sidebar = page.locator('#sidebar');
+  const menuLabel = sidebarToggle.locator('.sidebar-toggle-label');
+  assert.equal(await menuLabel.textContent(), await page.evaluate(() => PMS.i18n.t('nav.hideMenu')));
+  await sidebarToggle.click();
+  assert.equal(await sidebar.isVisible(), false);
+  assert.equal(await sidebarToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await menuLabel.textContent(), await page.evaluate(() => PMS.i18n.t('nav.showMenu')));
+  await sidebarToggle.click();
+  assert.equal(await sidebar.isVisible(), true);
+  assert.equal(await sidebarToggle.getAttribute('aria-expanded'), 'true');
+  await page.locator('.sidebar-brand .brand-logo-img img:visible').click();
+  await page.waitForFunction(() => PMS.router.current === '/');
+  await page.evaluate(() => PMS.router.navigate('/tasks'));
+  await page.waitForFunction(() => PMS.router.current === '/tasks');
+  await page.locator('.sidebar-brand .brand-name').click();
+  await page.waitForFunction(() => PMS.router.current === '/');
+  const desktopViewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.sidebar-close').click();
+  assert.equal(await sidebar.isVisible(), false);
+  await sidebarToggle.click();
+  assert.equal(await sidebar.isVisible(), true);
+  assert.equal(await sidebarToggle.getAttribute('aria-expanded'), 'true');
+  await page.setViewportSize(desktopViewport);
+  const longTaskIds = await page.evaluate(() => {
+    const today = new Date(PMS.utils.todayISO() + 'T12:00:00');
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const title = 'VeryLongDashboardTaskTitle'.repeat(30);
+    const ids = [yesterday, today].map(date => PMS.repos.tasks.add({
+      title, dueDate: PMS.utils.toISODate(date), startDate: PMS.utils.toISODate(yesterday)
+    }).id);
+    ids.forEach(id => {
+      const tasks = PMS.store.data.tasks;
+      const index = tasks.findIndex(task => task.id === id);
+      tasks.unshift(tasks.splice(index, 1)[0]);
+    });
+    PMS.router.handle();
+    return ids;
+  });
+  assert.equal(await page.locator('.dash-lists .pp-name').filter({hasText:'VeryLongDashboardTaskTitle'}).count(),2);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({width,height:844});
+    const layout = await page.locator('.dash-lists').evaluate(grid => ({
+      columns: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
+      fits: grid.scrollWidth <= grid.clientWidth,
+      cardsFit: [...grid.children].every(card => card.scrollWidth <= card.clientWidth)
+    }));
+    assert.deepEqual(layout,{columns:width === 390 ? 1 : 2,fits:true,cardsFit:true});
+  }
+  await page.setViewportSize(desktopViewport);
+  await page.evaluate(ids => ids.forEach(id => PMS.repos.tasks.remove(id)), longTaskIds);
+  await page.evaluate(() => {
+    const original = { user:PMS.auth.currentUser, configured:PMS.cloudsync.isConfigured,
+      registered:PMS.cloudsync.inboxPushRegistered, enable:PMS.cloudsync.enableInboxPush,
+      disable:PMS.cloudsync.disableInboxPush, request:Notification.requestPermission,
+      permission:Object.getOwnPropertyDescriptor(Notification,'permission') };
+    let permission='default', registered=false;
+    PMS.auth.currentUser=()=>({...original.user(),cloudUid:'notification-test'});
+    PMS.cloudsync.isConfigured=()=>true;
+    PMS.cloudsync.inboxPushRegistered=()=>registered;
+    PMS.cloudsync.enableInboxPush=async()=>{registered=true;};
+    PMS.cloudsync.disableInboxPush=async()=>{registered=false;};
+    Object.defineProperty(Notification,'permission',{configurable:true,get:()=>permission});
+    Notification.requestPermission=async()=>{permission='granted';return permission;};
+    Object.defineProperty(navigator.serviceWorker,'getRegistration',{configurable:true,
+      value:async()=>({pushManager:{getSubscription:async()=>registered ? {} : null}})});
+    window.restoreNotificationTest=()=>{
+      PMS.auth.currentUser=original.user;PMS.cloudsync.isConfigured=original.configured;
+      PMS.cloudsync.inboxPushRegistered=original.registered;PMS.cloudsync.enableInboxPush=original.enable;
+      PMS.cloudsync.disableInboxPush=original.disable;Notification.requestPermission=original.request;
+      Object.defineProperty(Notification,'permission',original.permission);
+      delete navigator.serviceWorker.getRegistration;
+      PMS.notifications.refreshPrompt();
+    };
+    PMS.notifications.refreshPrompt();
+  });
+  const notificationPrompt=page.locator('#notification-prompt');
+  await notificationPrompt.waitFor({state:'visible'});
+  await notificationPrompt.locator('.btn-primary').click();
+  await notificationPrompt.waitFor({state:'hidden'});
+  await page.evaluate(()=>{PMS.router.navigate('/settings');PMS.router.handle();});
+  const preferences=page.locator('.notification-preferences');
+  await preferences.locator('button').last().click();
+  await page.waitForFunction(()=>document.querySelector('.notification-preferences [role=status]').textContent===PMS.i18n.t('notifications.permissionGrantedNeedsRegistration'));
+  await preferences.locator('button').first().click();
+  await page.waitForFunction(()=>document.querySelector('.notification-preferences [role=status]').textContent===PMS.i18n.t('notifications.deviceActive'));
+  await page.evaluate(()=>window.restoreNotificationTest());
   let routes=0;
   for(const lang of ['en','ar']){
     await page.evaluate(lang=>{PMS.i18n.setLang(lang);PMS.repos.settings.update({lang});},lang);
@@ -41,6 +136,16 @@ const server = http.createServer((req,res)=>{
       routes++;
     }
   }
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({width,height:844});
+    await page.evaluate(() => { PMS.router.navigate('/reports'); PMS.router.handle(); });
+    const header = page.locator('.weekly-summary-header');
+    assert.equal(await page.locator('.weekly-summary-metric').count(),3);
+    assert.equal(await header.evaluate(el => el.scrollWidth <= el.clientWidth),true);
+    const metricColumns = await page.locator('.weekly-summary').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+    assert.equal(metricColumns,width === 390 ? 1 : 3);
+  }
+  await page.setViewportSize({width:1280,height:720});
   await page.evaluate(()=>PMS.router.navigate('/settings'));
   const sections=await page.locator('.settings-nav button').allTextContents();assert.equal(sections.length,8);
   for(const text of sections){
@@ -59,6 +164,17 @@ const server = http.createServer((req,res)=>{
   await page.waitForTimeout(100);
   assert.equal(await page.evaluate(()=>window.backupRefreshCalls),1);
   await page.evaluate(()=>{PMS.backup.refresh=window.originalBackupRefresh;PMS.cloudsync.isEnabled=window.originalCloudEnabled;});
+  await page.evaluate(() => PMS.editors.openTaskEditor(null, {}));
+  const startDate = page.locator('.modal [data-key="startDate"] input');
+  await startDate.waitFor();
+  assert.equal(await startDate.inputValue(), await page.evaluate(() => PMS.utils.todayISO()));
+  assert.equal(await startDate.evaluate(input => input.required), true);
+  await page.locator('.modal [data-key="title"] input').fill('Missing start date');
+  await startDate.fill('');
+  await page.locator('.modal-footer button').last().click();
+  assert.equal(await page.locator('.modal').count(), 1);
+  assert.equal(await page.evaluate(() => PMS.repos.tasks.all().some(task => task.title === 'Missing start date')), false);
+  await page.keyboard.press('Escape');
   const task=await page.evaluate(()=>{
     const task=PMS.repos.tasks.add({title:'Browser test task',status:'todo',priority:'low'});
     PMS.repos.tasks.update(task.id,{title:'Edited browser task'});
@@ -99,6 +215,11 @@ const server = http.createServer((req,res)=>{
     const stored=await page.evaluate(id=>PMS.repos.tasks.dependenciesOf(id),task);
     assert.deepEqual(stored,[{id:dependencies.pred,type:'FF',lag:0}]);
     await page.evaluate(()=>PMS.router.navigate('/tasks'));
+    if (await page.locator('.task-card-title').count()) {
+      assert.ok(await page.locator('.task-card-title').first().isVisible());
+      await page.evaluate(() => document.getElementById('sidebar').classList.add('collapsed'));
+      await page.locator('.task-layout-toggle').click();
+    }
     assert.ok((await page.locator('.dep-task-name').allTextContents()).includes('Browser predecessor'));
     await page.evaluate(()=>PMS.router.navigate('/tasks/gantt'));
     assert.ok((await page.locator('.gantt-links path title').allTextContents()).some(text=>text.includes('Browser predecessor')));
@@ -138,7 +259,10 @@ const server = http.createServer((req,res)=>{
   await page.setViewportSize({width:390,height:844});
   for(const lang of ['en','ar']){
     await page.evaluate(lang=>{PMS.i18n.setLang(lang);document.getElementById('sidebar').classList.add('collapsed');},lang);
-    await page.waitForTimeout(250);
+    await page.waitForFunction(lang=>{
+      const rect=document.getElementById('sidebar').getBoundingClientRect();
+      return lang==='ar' ? rect.x>=window.innerWidth-1 : rect.right<=1;
+    },lang);
     const rect=await page.locator('#sidebar').boundingBox();
     assert.ok(lang==='ar'?rect.x>=389:rect.x+rect.width<=1,lang+' collapsed sidebar offscreen');
   }

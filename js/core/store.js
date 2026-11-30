@@ -24,19 +24,38 @@
   var UNDO_LIMIT = 50;
   var savingSnapshot = false; // guard so undo/redo do not re-push snapshots
 
-  function commit(fn, desc) {
+  function commit(fn, desc, options) {
     if (!data) return;
     var prev = U.deepClone(data);
     try { fn(data); } catch (e) { data = prev; throw e; }
     data.meta.updatedAt = new Date().toISOString();
     var patches = PMS.history.diff(prev, data);
-    if (!savingSnapshot) {
+    if (options && options.confirmedCloudWrite) {
+      var confirmed = PMS.history.event(patches, desc).ids;
+      function unrelated(entry) {
+        return !entry.patches.some(function (patch) {
+          if (!confirmed[patch.key]) return false;
+          return !patch.records || patch.records.some(function (record) {
+            return confirmed[patch.key].includes(record.id);
+          });
+        });
+      }
+      undoStack = undoStack.filter(unrelated);
+      redoStack = redoStack.filter(unrelated);
+    } else if (!savingSnapshot) {
       undoStack.push({ patches: patches, desc: desc || "edit" });
       if (undoStack.length > UNDO_LIMIT) undoStack.shift();
       redoStack = [];
     }
     scheduleSave();
     PMS.bus.emit("store:changed", PMS.history.event(patches, desc));
+  }
+
+  function commitTaskMutation(fn, desc) {
+    if (!PMS.cloudsync?.requiresCloudConfirmation?.()) return commit(fn, desc);
+    var draft = U.deepClone(data);
+    fn(draft);
+    return PMS.cloudsync.saveTaskMutation(PMS.history.diff(data, draft));
   }
 
   function setData(newData) {
@@ -260,6 +279,7 @@
   PMS.store = {
     init: init,
     commit: commit,
+    commitTaskMutation: commitTaskMutation,
     setData: setData,
     flush: flush,
     undo: undo,

@@ -583,7 +583,14 @@
       content: h("p", { text: t("confirm.deleteProject", { name: proj.name }) }),
       footer: [
         { label: t("common.cancel"), onClick: function () { PMS.modal.close(); } },
-        { label: t("common.delete"), class: "btn-danger", onClick: function () { PMS.repos.projects.remove(proj.id); PMS.modal.close(); PMS.toast.show(t("common.delete") + " ✓", "success"); PMS.router.navigate("/projects"); } }
+        { label: t("common.delete"), class: "btn-danger", onClick: function () {
+          var removal = PMS.repos.projects.remove(proj.id);
+          PMS.modal.afterSave(removal, function () {
+            PMS.modal.close();
+            if (typeof removal.then !== "function") PMS.toast.show(t("common.delete") + " ✓", "success");
+            PMS.router.navigate("/projects");
+          });
+        } }
       ]
     });
   }

@@ -144,14 +144,7 @@
       return pa - pb;
     },
     created: function (a, b) { return (a.createdAt || "").localeCompare(b.createdAt || ""); },
-    number: function (a, b) {
-      // A task's number IS its rank by creation order, so sorting on that same
-      // key sorts by the number the user sees - with no id->number map rebuilt
-      // on every comparison, which would make a sort quadratic.
-      var ca = String(a.createdAt || ""), cb = String(b.createdAt || "");
-      if (ca !== cb) return ca < cb ? -1 : 1;
-      return String(a.id || "") < String(b.id || "") ? -1 : 1;
-    },
+    number: PMS.utils.byCreatedThenId,
     createdBy: function (a, b) {
       return PMS.vformat.creatorOf(a).localeCompare(PMS.vformat.creatorOf(b));
     }
@@ -171,9 +164,13 @@
   }
 
   function sortTasks(tasks, key, dir, data) {
+    var aliases = { dueDate: "due", estimatedHours: "estimated", actualHours: "actual" };
+    key = aliases[key] || key;
     var fn = sorters[key] || sorters.title;
     return tasks.slice().sort(function (a, b) {
       var r = fn(a, b, data || PMS.store.data);
+      if (key === "due" && !!a.dueDate !== !!b.dueDate) return a.dueDate ? -1 : 1;
+      if (!r) return PMS.utils.byCreatedThenId(a, b);
       return dir === "desc" ? -r : r;
     });
   }
@@ -192,7 +189,20 @@
     return groups;
   }
 
+  function dashboardTasks(tasks, scope, personId, today) {
+    var end = new Date(today + "T12:00:00");
+    end.setDate(end.getDate() + 7);
+    var weekEnd = PMS.utils.toISODate(end);
+    return tasks.filter(function (task) {
+      if (task.parentTaskId || !task.dueDate || task.status === "done") return false;
+      if (scope === "overdue") return task.dueDate < today;
+      if (scope === "week") return task.dueDate >= today && task.dueDate <= weekEnd;
+      return !!personId && task.dueDate === today && (task.assignees || []).includes(personId);
+    });
+  }
+
   PMS.filterEngine = {
+    dashboardTasks: dashboardTasks,
     matchTask: matchTask,
     filterTasks: filterTasks,
     filterProjects: filterProjects,

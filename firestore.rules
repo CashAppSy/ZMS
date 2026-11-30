@@ -228,6 +228,87 @@ service cloud.firestore {
       allow delete: if canDeleteRecord(request.auth.uid, resource.data);
     }
 
+    match /zms_notification_inboxes/{uid}/items/{itemId} {
+      allow read: if request.auth != null && request.auth.uid == uid && isActiveUser(uid);
+      allow update: if request.auth != null && request.auth.uid == uid && isActiveUser(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && request.resource.data.read == true;
+    }
+
+    // A registration token is only known to its browser and trusted delivery code.
+    match /zms_notification_devices/{token} {
+      allow create, update: if request.auth != null && isActiveUser(request.auth.uid)
+        && token.size() <= 2048 && token.matches('^[a-zA-Z0-9:_.-]+$')
+        && request.resource.data.keys().hasOnly(['uid'])
+        && request.resource.data.uid == request.auth.uid;
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
+    }
+
+    function notificationTaskView(data) {
+      return {
+        'title': data.get('title', null),
+        'status': data.get('status', null),
+        'projectId': data.get('projectId', null),
+        'assignees': data.get('assignees', null),
+        'createdByCloudUid': data.get('createdByCloudUid', null),
+        'createdByPersonId': data.get('createdByPersonId', null)
+      };
+    }
+
+    function validNotificationEvent(event) {
+      let path = /databases/$(database)/documents/zms_tasks/$(event.taskId);
+      return (event.kind == 'added' && !exists(path) && existsAfter(path)
+          && event.task == notificationTaskView(getAfter(path).data))
+        || (event.kind == 'deleted' && exists(path) && !existsAfter(path)
+          && event.task == notificationTaskView(get(path).data))
+        || (event.kind in ['statusChanged', 'updated'] && exists(path) && existsAfter(path)
+          && get(path).data != getAfter(path).data
+          && event.task == notificationTaskView(getAfter(path).data)
+          && (event.kind == 'statusChanged') ==
+            (get(path).data.get('status', null) != getAfter(path).data.get('status', null)));
+    }
+
+    match /zms_task_mutation_receipts/{uid}/operations/{operationId} {
+      allow get: if request.auth != null && request.auth.uid == uid && isActiveUser(uid);
+      allow create: if request.auth != null && request.auth.uid == uid && isActiveUser(uid)
+        && request.resource.data.keys().hasOnly(['collection', 'id', 'createdAt'])
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.id is string
+        && request.resource.data.collection in ['zms_tasks', 'zms_subtasks', 'zms_projects', 'zms_meetings']
+        && validTaskMutationReceipt(request.resource.data);
+    }
+
+    function validTaskMutationReceipt(receipt) {
+      let path = /databases/$(database)/documents/$(receipt.collection)/$(receipt.id);
+      return exists(path) != existsAfter(path)
+        || (exists(path) && existsAfter(path) && get(path).data != getAfter(path).data);
+    }
+
+    match /zms_task_save_receipts/{uid}/operations/{operationId} {
+      allow get: if request.auth != null && request.auth.uid == uid && isActiveUser(uid);
+      allow create: if request.auth != null && request.auth.uid == uid && isActiveUser(uid)
+        && request.resource.data.keys().hasOnly(['taskId', 'status', 'createdAt'])
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.taskId is string
+        && request.resource.data.status is string
+        && validTaskStatusReceipt(request.resource.data);
+    }
+
+    function validTaskStatusReceipt(receipt) {
+      let path = /databases/$(database)/documents/zms_tasks/$(receipt.taskId);
+      return exists(path) && existsAfter(path)
+        && get(path).data.get('status', null) != receipt.status
+        && getAfter(path).data.status == receipt.status;
+    }
+
+    match /zms_notification_events/{id} {
+      allow create: if request.auth != null && isActiveUser(request.auth.uid)
+        && request.resource.data.keys().hasOnly(['taskId', 'kind', 'task', 'createdAt'])
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.taskId is string
+        && validNotificationEvent(request.resource.data);
+    }
+
     // ---- per-record: tasks ----
     // read        : managers/admins, or an active assignee/creator
     // create      : an admin or a manager, in ANY pillar (canCreateTask)

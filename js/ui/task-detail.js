@@ -220,7 +220,8 @@
         var done = !!it.done;
         var cb = h("input", {
           type: "checkbox", checked: done, disabled: !canEdit,
-          on: { change: function () { toggleCheck(task, it.id); } }
+          on: { change: function () { var saving = toggleCheck(task, it.id);
+          if (saving && typeof saving.then === "function") cb.checked = !!it.done; } }
         });
         item.appendChild(cb);
         item.appendChild(h("label", { text: it.text, style: { flex: 1 } }));
@@ -282,9 +283,6 @@
           name.addEventListener("click", function () { PMS.modal.close(); open(x.task.id); });
           row.appendChild(name);
           row.appendChild(PMS.vformat.statusBadge(x.task.status, "task"));
-          if (ok === false) {
-            row.appendChild(h("span.u-muted", { text: t("deps.broken"), style: { fontSize: ".72rem" } }));
-          }
           depWrap.appendChild(row);
         });
         node.appendChild(depWrap);
@@ -296,7 +294,7 @@
         succs.forEach(function (x) {
           var row = h("div.u-flex", { style: { gap: "6px", alignItems: "center" } });
           row.appendChild(h("span.u-muted", { text: "←" }));
-          row.appendChild(PMS.vformat.depChip(x.dep, depNumbers[x.task.id], {}));
+          row.appendChild(PMS.vformat.depChip(x.dep, depNumbers[x.task.id], { broken: DD.isSatisfied(x.dep, task, x.task) === false }));
           var name = h("button.btn.btn-ghost.u-grow.u-ellipsis", { type: "button", text: x.task.title });
           name.addEventListener("click", function () { PMS.modal.close(); open(x.task.id); });
           row.appendChild(name);
@@ -360,7 +358,7 @@
       if (it.id === checkId) return Object.assign({}, it, { done: !it.done });
       return it;
     });
-    PMS.repos.tasks.update(task.id, { checklist: items, activity: appendActivity(task, "checklist:" + checkId) });
+    return PMS.repos.tasks.update(task.id, { checklist: items, activity: appendActivity(task, "checklist:" + checkId) });
   }
 
   function removeCheck(task, checkId) {
@@ -384,9 +382,11 @@
       footer: [
         { label: t("common.cancel"), onClick: function () { PMS.modal.close(); } },
         { label: t("common.delete"), class: "btn-danger", onClick: function () {
-          PMS.repos.tasks.remove(task.id);
-          PMS.modal.close();
-          PMS.toast.show(t("common.delete") + " ✓", "success");
+          var removal = PMS.repos.tasks.remove(task.id);
+          PMS.modal.afterSave(removal, function () {
+            PMS.modal.close();
+            if (typeof removal.then !== "function") PMS.toast.show(t("common.delete") + " ✓", "success");
+          });
         } }
       ]
     });

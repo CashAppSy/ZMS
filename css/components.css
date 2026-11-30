@@ -961,8 +961,13 @@ table.tbl {
 .dep-chip.dep-broken {
   border-color: var(--danger);
   background: var(--danger-soft);
+  flex-wrap: wrap;
+  max-width: 100%;
+  white-space: normal;
+  opacity: 1;
 }
-.dep-chip.dep-broken .dep-glyph { color: var(--danger); }
+.dep-chip.dep-broken .dep-glyph,
+.dep-chip .dep-warning { color: var(--danger); }
 
 .dep-summary { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
 

@@ -27,7 +27,9 @@
 
   var state = {
     query: {},
-    sortKey: "due",
+    scope: "",
+    mobileTable: false,
+    sortKey: "number",
     sortDir: "asc",
     group: "none",
     columns: null,
@@ -91,6 +93,8 @@
       criticalOnly: q.criticalOnly,
       mainOnly: q.mainOnly
     };
+    if (state.scope) all = eng.dashboardTasks(all, state.scope,
+      (PMS.auth.currentUser() || {}).personId, PMS.utils.todayISO());
     var out = eng.filterTasks(all, criteria, PMS.store.data);
     // sort
     var sorted = eng.sortTasks(out, state.sortKey, state.sortDir, PMS.store.data);
@@ -108,6 +112,13 @@
     }
     header.appendChild(actions);
     container.appendChild(header);
+    if (state.scope) {
+      var scopeLabels = { mine: "dashboard.mineToday", overdue: "dashboard.kpiOverdue", week: "dashboard.kpiDueThisWeek" };
+      container.appendChild(h("div.toolbar", [
+        h("strong", { text: t(scopeLabels[state.scope]) }),
+        h("a.btn.btn-sm", { attrs: { href: "#/tasks" }, text: t("tasks.title") })
+      ]));
+    }
 
     // collapsible filter bar (hidden by default; auto-expands while filters are active)
     function activeFilterCount(q) {
@@ -174,7 +185,53 @@
     if (networkNotice) container.appendChild(networkNotice);
 
     var rows = filteredRows();
-    container.appendChild(buildTable(rows));
+    var compact = window.matchMedia && window.matchMedia("(max-width: 640px)").matches;
+    if (compact) {
+      container.appendChild(h("button.btn.btn-sm.task-layout-toggle", {
+        type: "button",
+        text: t(state.mobileTable ? "tasks.cardLayout" : "tasks.viewTable"),
+        on: { click: function () { state.mobileTable = !state.mobileTable; render(container); } }
+      }));
+    }
+    if (compact && !state.mobileTable) renderCards(container, rows);
+    else container.appendChild(buildTable(rows));
+  }
+
+  function renderCards(container, rows) {
+    var data = PMS.repos.scopedData();
+    var numbers = PMS.utils.taskNumbers(data);
+    var analysis = PMS.dependencies.analyzeCached(data);
+    var cards = h("div.stack");
+    var shown = 0;
+    var more = h("button.btn", { type: "button", text: t("tasks.moreCards") });
+    function appendPage() {
+      rows.slice(shown, shown + 30).forEach(function (row) {
+        cards.appendChild(h("article.card.card-body.stack", [
+          h("button.btn.btn-ghost.task-card-title", { type: "button", text: row.title, on: {
+            click: function () { PMS.taskDetail.open(row.id); }
+          } }),
+          h("div.u-flex", { style: { gap: "12px", flexWrap: "wrap" } }, [
+            PMS.vformat.statusBadge(row.status, "task"),
+            h("span", { text: t("tasks.dueDate") + " · " + (PMS.utils.formatDate(row.dueDate, PMS.i18n) || "—") })
+          ]),
+          dependencyCardInfo(row)
+        ]));
+      });
+      shown += 30;
+      more.hidden = shown >= rows.length;
+    }
+    function dependencyCardInfo(row) {
+      var links = PMS.vformat.depSummary(data, row, numbers);
+      var markers = PMS.vformat.depMarkers(data, row, analysis);
+      if (!links.childElementCount && !markers.length) return null;
+      return h("div.stack", [links].concat(markers));
+    }
+
+    more.addEventListener("click", appendPage);
+    container.appendChild(cards);
+    container.appendChild(more);
+    if (!rows.length) cards.appendChild(h("p.u-muted", { text: t("tasks.noCards") }));
+    appendPage();
   }
 
   function buildTable(rows) {
@@ -197,7 +254,10 @@
         on: col.sortable ? { click: function () { sortBy(col.key); } } : null
       });
       th.appendChild(h("span", { text: col.label }));
-      if (col.sortable) th.appendChild(h("span.sort-arrow", { text: " ▾" }));
+      if (col.sortable) {
+        var arrow = state.sortKey === col.key ? (state.sortDir === "asc" ? " ▴" : " ▾") : " ↕";
+        th.appendChild(h("span.sort-arrow", { text: arrow }));
+      }
       head.appendChild(th);
     });
     scroll.appendChild(head);
@@ -439,7 +499,11 @@
       // refuses "done" while sub-tasks are open, and refuses any forward move
       // while a dependency still holds the task, so snap the control back
       var changed = PMS.repos.tasks.setStatus(row.id, sel.value);
-      if (changed && changed.error) sel.value = row.status;
+      if (changed && typeof changed.then === "function") {
+        sel.value = row.status;
+        sel.disabled = true;
+        changed.then(function () { sel.disabled = false; });
+      } else if (changed && changed.error) sel.value = row.status;
     });
     // The status a task is really in, above the one it is filed under. A blocked
     // task keeps its own status in the dropdown, but "Blocked" is what governs
@@ -610,6 +674,10 @@
     icon: "☑",
     nav: true,
     render: function (container, params) {
+      var scope = params && params.scope;
+      scope = ["mine", "overdue", "week"].includes(scope) ? scope : "";
+      if (scope !== state.scope) state.query = {};
+      state.scope = scope;
       if (params && params.q !== undefined) {
         state.query.search = params.q || "";
       }

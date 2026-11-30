@@ -14,6 +14,8 @@
   var textEl = null;
   var inflight = 0;
   var slowTimer = null;
+  var confirming = false;
+  var taskMutation = false;
   var visible = null; // "busy" | "slow" | "offline"
 
   function ensure() {
@@ -39,13 +41,15 @@
     if (!box) return;                     // attach failed; stay a no-op
     var reason = null;
     var offline = !!(PMS.network && PMS.network.isOnline && !PMS.network.isOnline());
-    if (offline && isCloudActive()) reason = "offline";
+    if (confirming) reason = "confirming";
+    else if (offline && isCloudActive()) reason = "offline";
     else if (!offline) reason = visible;
 
-    box.classList.toggle("is-busy", reason === "busy");
+    box.classList.toggle("is-busy", reason === "busy" || reason === "confirming");
     box.classList.toggle("is-slow", reason === "slow");
     box.classList.toggle("is-offline", reason === "offline");
-    if (reason === "offline") textEl.textContent = PMS.i18n.t("cloud.offline");
+    if (reason === "confirming") textEl.textContent = PMS.i18n.t(taskMutation ? "cloud.confirmingTaskSave" : "cloud.confirmingStatus");
+    else if (reason === "offline") textEl.textContent = PMS.i18n.t("cloud.offline");
     else if (reason === "slow") textEl.textContent = PMS.i18n.t("cloud.slowNet");
     else if (reason === "busy") textEl.textContent = PMS.i18n.t("cloud.syncing");
     box.classList.toggle("is-hidden", !reason);
@@ -85,6 +89,12 @@
   }
 
   PMS.bus.on("cloud:inflight", onInflight);
+  PMS.bus.on("cloud:confirming", function (event) {
+    confirming = event.busy;
+    taskMutation = event.taskMutation === true;
+    ensure();
+    apply();
+  });
   PMS.bus.on("network:status", onNetwork);
 
   PMS.loadingBox = {

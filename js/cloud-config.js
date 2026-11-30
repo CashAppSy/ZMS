@@ -13,13 +13,24 @@
    ========================================================================== */
 (function (PMS) {
   "use strict";
-  PMS.cloudConfig = {
+  var hostname = window.location && window.location.hostname;
+  var build = document.documentElement.dataset;
+  PMS.cloudEmulatorHost = hostname === "localhost" || hostname === "127.0.0.1" ? hostname : null;
+  PMS.cloudProjectLocked = !PMS.cloudEmulatorHost;
+  PMS.cloudConfig = PMS.cloudEmulatorHost ? {
+    projectId: "demo-zms",
+    apiKey: "demo-zms"
+  } : {
     projectId: "test-d371d",
     apiKey: "AIzaSyDeQqbytuAjm7qQpHwSfeXIUmYuXobeQgg",
     authDomain: "test-d371d.firebaseapp.com",
     storageBucket: "test-d371d.firebasestorage.app",
     messagingSenderId: "549208423494",
     appId: "1:549208423494:web:32cfaa0026f8c7e1ef1e47",
+    confirmCloudStatus: true,
+    conserveCloudReads: true,
+    notificationJournal: build.zmsNotificationJournal === "true",
+    vapidKey: build.zmsWebPushKey || "",
     measurementId: "G-DRYQ6ST8VH"
   };
 

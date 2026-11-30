@@ -1,6 +1,6 @@
 # Development and validation
 
-The browser application remains static: no bundler, runtime npm dependencies, or build step. Development tests use Node 24.12+ (validated on 24.19). Install locked dependencies with:
+The browser application remains static: no bundler or runtime npm dependencies. Development tests use Node 24.12+ (validated on 24.19). Install locked dependencies with:
 
 ```sh
 npm ci --cache /workspace/.npm-cache --no-audit --no-fund
@@ -13,9 +13,17 @@ npm run test:rules
 
 The cache argument is useful in the cloud workspace; on other machines it can be omitted. The browser suite needs Chromium at `/usr/bin/chromium`, or set `CHROMIUM_PATH` to its installed executable. It starts and stops its own local HTTP server and browser, disables the embedded Firebase configuration in memory, and uses isolated browser storage. It never writes to the configured real Firebase project.
 
-The rules suite requires Java 21+ and downloads Google's Firestore emulator from `storage.googleapis.com`. It runs against the isolated `demo-zms` project using `firebase.test.json`. Firebase CLI validates the download checksum and size. Do not disable verification. The cloud network policy must allow that domain. Local emulator output and dependency caches are ignored by Git.
+The rules suite requires Java 21+ and downloads Google's Firestore emulator from `storage.googleapis.com`. It runs against the isolated `demo-zms` project using `firebase.test.json`. Firebase CLI validates the download checksum and size. Do not disable verification. The cloud network policy must allow that domain. In the cloud workspace, set `FIREBASE_EMULATORS_PATH=/workspace/.zms-emulators` so the CLI can write its emulator cache. Local emulator output and dependency caches are ignored by Git.
 
-For manual local development, run `python3 -m http.server 8000 --bind 127.0.0.1` from the checkout. Use the existing checkout in isolated cloud tasks; do not create a worktree unless requested.
+For manual local development, run `npm run emulators` and, in a second terminal, `python3 -m http.server 8000 --bind 127.0.0.1` from the checkout. Open http://127.0.0.1:8000 to use the isolated `demo-zms` Auth and Firestore emulators. Use the existing checkout in isolated cloud tasks; do not create a worktree unless requested.
+
+## Cloudflare Pages deployment
+
+1. In Firebase project `test-d371d`, create the default Firestore database and enable Email/Password under Authentication → Sign-in method.
+2. With an authorized Firebase CLI account, run `npx firebase deploy --only firestore:rules --project test-d371d`.
+3. Run `npm run version:assets` after client changes, then `npm run build:pages`. Upload `dist/` to Cloudflare Pages or configure its Git integration with `npm run build:pages` as the build command and `dist` as the output directory.
+4. Add the final site hostname to Firebase Authentication → Settings → Authorized domains. Restrict access to the deployed site during first-admin registration. Register the intended administrator before sharing the URL.
+5. Sign in as that administrator, save a test task, then sign in from a private window and confirm that the task is visible there. Deploy the Cloud Functions on Blaze if the team needs to manage employee accounts from within the app.
 
 ## Responsibilities
 
@@ -148,3 +156,61 @@ Dependency presentation: incoming chips are explicitly introduced as Waits for; 
 Gantt filtering and presentation: the shared task filter toolbar now controls search, pillar, status, priority, assignee, due/start ranges, overdue, blocked, critical and parent-only criteria on the Gantt route. Query state survives view rerenders and Clear restores all visible tasks. Counts distinguish shown/total/undated tasks, and filtered empty results never suggest loading sample data. Arrows use only matching endpoints while critical-path calculations keep the full authorized network. Labels and the timeline header stick inside a bounded, keyboard-focusable scrolling region; chronological geometry stays LTR, with RTL task labels. Scale presets now widen days and compress months, and refreshes preserve chart scroll. Both endpoints contribute to the date range so due-only tasks stay inside it. Undated/reversed ranges keep label rows and explicit messages without fabricated bars or dependency arrows. Regression tests cover filter combinations, clear/persistence/no mutations, date edge cases and hidden endpoints; Chromium checks mobile sticky labels and filter apply/clear.
 
 Gantt initial focus: opening the chart automatically scrolls to today, leaving up to two preceding days of context (reduced on narrow screens). The timeline includes today plus a short forward margin even when every task is historical or future, without changing task dates or excluding earlier work. Subsequent renders preserve the visible calendar date and vertical offset; earlier arriving tasks and zoom changes do not shift that date. Native Chromium checks that today is visible beside pinned labels on mobile; regression checks the initial offset and calendar anchoring after an earlier task arrives and zoom changes.
+
+## PWA and notifications
+
+Cloudflare Pages serves the web app manifest, install icons, and the service worker from the site root. In Chrome or Edge use the browser's install action. On Android use Chrome's installation menu. On supported iPhones and iPads use Safari's **Share → Add to Home Screen**. Offline navigation shows a reconnect page. Firebase data is not stored by the service worker.
+
+Install dependencies in `functions/`, then deploy the rules and three notification functions from an authorized Firebase account on Blaze:
+
+```sh
+npm ci --prefix functions
+npx firebase deploy --project test-d371d --only firestore:rules,functions:taskInboxEvents,functions:subtaskDependencyEvents,functions:overdueTaskInboxEvents
+npm run version:assets
+npm run build:pages
+```
+
+The Firebase predeploy hook builds the notification dependency engine from the same source used in the browser. Recipient accounts are determined from the task's assignees, creator, and the responsible pillar manager with access. Person-based recipients must have their account linked to their person record. The inbox updates from Firestore and displays the latest 50 entries. Notification events start after deployment. The scheduled job checks overdue tasks hourly using UTC and creates one reminder per task, deadline, and recipient.
+
+For system notifications, enable Firebase Cloud Messaging for the project. If Firebase requires an explicit public Web Push key, set the `ZMS_WEB_PUSH_KEY` build variable to the public key from **Project Settings → Cloud Messaging → Web Push certificates**. Each user enables device notifications from the inbox and grants the browser permission. On iOS/iPadOS 16.4 and later, web push requires opening the app from its Home Screen icon. Device push is a delivery signal. The full notification is read from the signed-in account's inbox.
+
+Validate with two accounts in a Firebase test project. Check creation, update, status, deletion, overdue scheduling, and a blocked task released by its predecessor. Enable device notifications on a supported browser and verify a push while the app is closed.
+
+### Notification Worker without billing
+
+For a Firebase Spark deployment, use the Cloudflare Worker in `workers/notifications` in place of the Firebase notification functions. Do not run both producers. Create a dedicated Google Cloud service account in `test-d371d` with **Cloud Datastore User** and **Firebase Cloud Messaging API Admin**. Enable the FCM HTTP v1 API. Add its JSON key directly to the Worker's **Settings → Variables and Secrets** as a secret named `GOOGLE_SERVICE_ACCOUNT_JSON`. Publish `firestore.rules` using an authorized account and build Pages with the hosted Web Push key.
+
+To activate the Worker after the secret is set:
+
+```sh
+node scripts/build-functions.js
+npx wrangler deploy --config workers/notifications/wrangler.toml --keep-vars
+```
+
+Deploy the updated Firestore rules before publishing Pages with the notification journal enabled. Task mutations from the updated client write a private queue event in the same Firestore transaction. The Worker reads up to 100 queued events every 5 minutes and acknowledges them after writing the inbox. The hourly reconciliation handles overdue tasks and dependency release using the workspace journal when available. Older clients that do not record queue events must refresh before their writes produce immediate task notifications.
+
+The configuration exposes no public Worker URL. Device push is best-effort and caps delivery at 12 devices per pass. Inbox items remain when the cap is reached or push fails. Monitor Firestore reads and Cloudflare Worker usage as the project grows. The Worker uses its Google IAM identity. Browser access to inboxes, registration and event creation is governed by `firestore.rules`.
+
+## Manual maintenance mode
+
+The Pages build includes an advanced-mode Worker. In the separate Cloudflare Pages project **zms-original**, edit **Settings → Variables and Secrets → Production**:
+
+- Set `ZMS_MAINTENANCE` to `true` to close the application and display the maintenance page. Set it to `false` to reopen it.
+- Optionally set `ZMS_MAINTENANCE_MESSAGE` as text. The Worker displays it as text and accepts multiple lines.
+- Save the variables and redeploy the Pages artifact so the new bindings apply to production. Verify the production URL and `/_zms/maintenance`.
+
+The maintenance page returns HTTP 503 and is never cached. The browser checks the Cloudflare status endpoint every two minutes in a visible tab and when it regains focus, with a one-minute minimum interval. It leaves the application when the switch is on. Tabs running a build from before maintenance detection need a reload. The Pages switch is independent of Firebase and governs site access. Scheduled backend jobs and access to Firebase outside the site follow their own configuration and permissions.
+
+## GitHub Pages
+
+The GitHub Actions workflow builds the project site at `https://cashappsy.github.io/ZMS/` from `main`. In repository **Settings → Pages**, set the source to **GitHub Actions**. Add `cashappsy.github.io` to the authorized domains in Firebase Authentication for project `test-d371d`.
+
+Use `node scripts/build-pages.js --github` to build the static bundle. Its PWA and asset paths are scoped to `/ZMS/`. With the repository variable `ZMS_ENABLE_MAINTENANCE=true`, the GitHub-hosted app checks the maintenance status at `https://zms-original.pages.dev/_zms/maintenance` before loading workspace data, and it uses the same Firebase project and notification Worker. Cloudflare Pages still serves the maintenance endpoint and accepts the GitHub Pages origin for that check. Changes to the maintenance setting are applied by redeploying Cloudflare Pages.
+
+### Production rollout for the original ZMS
+
+1. Keep the Firebase project `test-d371d` and the existing GitHub Pages path `/ZMS/`. The original store, Firebase app name, and sign-in state keep their existing storage keys.
+2. Verify the Rules on an emulator with representative legacy data and verify the current Firestore Rules release can be restored. From an authorized session, deploy only Firestore Rules before releasing the updated UI. Keep the current site serving until the new build and backend are ready.
+3. For device notifications, configure and verify the independent `zms-original-notifications` Worker and set the repository variables `ZMS_ENABLE_NOTIFICATIONS=true` and `ZMS_WEB_PUSH_KEY` (the original project's public Web Push key) before building the frontend that records queue events. The Firebase Functions are optional when using Workers Free.
+4. To enable the maintenance check on GitHub Pages, first deploy the Cloudflare Pages site `zms-original` and verify its maintenance endpoint returns valid JSON with `active: false`. Then set `ZMS_ENABLE_MAINTENANCE=true` and redeploy GitHub Pages.
+5. Validate the site as an administrator and a member. Verify old task counts, a cloud-confirmed edit from separate sessions, and a delivered task notification. If rotating back to an older frontend, keep rules compatible until its workflow has been verified.

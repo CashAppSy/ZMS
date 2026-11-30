@@ -159,6 +159,9 @@ function priorityBadge(prioKey) {
         attrs: { title: t("deps.lagHint") }
       }));
     }
+    if (opts.broken) {
+      chip.appendChild(h("span.dep-warning", { text: t("deps.broken") }));
+    }
     if (opts.title) chip.setAttribute("title", opts.title);
     return chip;
   }

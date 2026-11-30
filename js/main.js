@@ -33,6 +33,10 @@
   }
 
   function startApp() {
+    if (PMS.cloudsync && PMS.cloudsync.requiresCloudConfirmation && PMS.cloudsync.requiresCloudConfirmation()) {
+      PMS.app.openWorkspace();
+      return;
+    }
     try {
       PMS.authUI.hide();
       PMS.app.init();
@@ -50,7 +54,75 @@
     }
   }
 
+  var githubPages = document.documentElement.dataset.zmsGithubPages === "true";
+  var maintenanceEndpoint = githubPages
+    ? (document.documentElement.dataset.zmsMaintenance === "true" ? "https://zms-original.pages.dev/_zms/maintenance" : null)
+    : "/_zms/maintenance";
+
+  function maintenanceStatus() {
+    return fetch(maintenanceEndpoint, { cache: "no-store" }).then(function (response) {
+      if (!response.ok || !(response.headers.get("content-type") || "").includes("application/json")) {
+        throw new Error("maintenance-status-unavailable");
+      }
+      return response.json();
+    }).then(function (status) {
+      if (!status || typeof status.active !== "boolean") throw new Error("maintenance-status-invalid");
+      return status;
+    });
+  }
+
+  function showMaintenance(status) {
+    if (PMS.cloudsync && PMS.cloudsync.disable) PMS.cloudsync.disable();
+    var h = PMS.dom.h;
+    var root = document.getElementById("auth-root");
+    document.getElementById("app-shell").style.display = "none";
+    root.style.display = "flex";
+    root.replaceChildren(h("section.card.card-body.stack", [
+      h("h1", { text: status ? "الموقع تحت الصيانة حاليًا · Site under maintenance"
+        : "تعذّر التحقق من توفر الموقع · Could not check site availability" }),
+      h("p", { text: status && status.message ? status.message : "يرجى المحاولة لاحقًا · Please try again later.", attrs: { dir: "auto" } }),
+      h("button.btn.btn-primary", { text: "إعادة المحاولة · Retry", on: { click: function () { window.location.reload(); } } })
+    ]));
+  }
+
+  function watchMaintenance() {
+    if (!maintenanceEndpoint || window.location.protocol !== "https:") return;
+    var lastCheck = 0;
+    var checking = false;
+    function check() {
+      if (document.hidden || checking || Date.now() - lastCheck < 60000) return;
+      lastCheck = Date.now();
+      checking = true;
+      maintenanceStatus().then(function (status) {
+        if (!status.active) return;
+        if (githubPages) {
+          window.location.reload();
+          return;
+        }
+        if (PMS.cloudsync && PMS.cloudsync.disable) PMS.cloudsync.disable();
+        window.location.replace("/");
+      }).catch(function () {}).finally(function () { checking = false; });
+    }
+    setInterval(check, 2 * 60000);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+  }
+
   function boot() {
+    if (!githubPages || !maintenanceEndpoint) { start(); return; }
+    maintenanceStatus().then(function (status) {
+      if (status.active) showMaintenance(status);
+      else start();
+    }).catch(function () { showMaintenance(null); });
+  }
+
+  function start() {
+    watchMaintenance();
+    if (window.isSecureContext && "serviceWorker" in navigator) {
+      navigator.serviceWorker.register(new URL("service-worker.js", document.baseURI).href).catch(function (error) {
+        console.warn("[pwa] service worker registration failed:", error);
+      });
+    }
     PMS.store.init().then(function () {
       if (!PMS.auth.configured()) {
         // first run ever: create the admin account first

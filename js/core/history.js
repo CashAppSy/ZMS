@@ -34,7 +34,10 @@
           if (value === undefined) map.delete(change.id);
           else map.set(change.id, clone(value));
         });
-        data[patch.key] = patch[direction + "Order"].map(function (id) { return map.get(id); });
+        var order = patch[direction + "Order"].filter(function (id) { return map.has(id); });
+        var ordered = new Set(order);
+        map.forEach(function (_, id) { if (!ordered.has(id)) order.push(id); });
+        data[patch.key] = order.map(function (id) { return map.get(id); });
       } else if (patch[direction] === undefined) delete data[patch.key];
       else data[patch.key] = clone(patch[direction]);
     });

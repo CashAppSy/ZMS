@@ -5,6 +5,7 @@
 (function () {
   "use strict";
   window.PMS = {
+    storageKey: function (key) { return key; },
     version: "1.0.0",
     _modules: {},
     def: function (name, module) {

@@ -54,9 +54,11 @@
 (function (PMS) {
   "use strict";
 
-  var CONFIG_KEY = "pms-cloud-config";
-  var MIRROR_KEY = "pms-cloud-mirror";
-  var APP_NAME = "pms-cloud";
+  var CONFIG_KEY = PMS.storageKey("pms-cloud-config");
+  var PUSH_DEVICE_KEY = PMS.storageKey("zms-notification-device");
+  var PUSH_OWNER_KEY = PMS.storageKey("zms-notification-owner");
+  var MIRROR_KEY = PMS.storageKey("pms-cloud-mirror");
+  var APP_NAME = PMS.storageKey("pms-cloud");
   var SDK_VERSION = "10.12.2";
   var INTERVAL = 60000;       // poll interval for remote changes
   var COOLDOWN = 3000;        // min gap between pulls
@@ -106,17 +108,24 @@
   var lastError = null;
   var lastPushError = null;
   var lastPullError = null;
-  // Persist quota cooldown across reloads. Local saves continue during it.
+  // Legacy deployments keep their normal cooldown. Hosted maintenance is manual.
   var quotaUntil = 0;
-  function quotaKey() { var c = config(); return "pms-cloud-quota-" + (c && c.projectId || ""); }
+  function quotaKey() { var c = config(); return PMS.storageKey("pms-cloud-quota-" + (c && c.projectId || "")); }
   function quotaBlocked() {
+    if (conserveCloudReads()) return false;
     try { return Math.max(quotaUntil, Number(window.localStorage.getItem(quotaKey()) || 0)) > Date.now(); }
     catch (e) { return quotaUntil > Date.now(); }
   }
+  function conserveCloudReads() {
+    var hosted = PMS.cloudConfig;
+    return !!(hosted && hosted.conserveCloudReads && hosted.projectId === config()?.projectId);
+  }
   function noteQuota(error) {
     if (!error || !/(^|\/)resource-exhausted$/.test(error.code || "")) return;
-    quotaUntil = Date.now() + 30 * 60000;
-    try { window.localStorage.setItem(quotaKey(), String(quotaUntil)); } catch (e) {}
+    if (!conserveCloudReads()) {
+      quotaUntil = Date.now() + 30 * 60000;
+      try { window.localStorage.setItem(quotaKey(), String(quotaUntil)); } catch (e) {}
+    }
     PMS.bus.emit("cloud:state", { error: "resource-exhausted" });
   }
   var polling = false;
@@ -135,38 +144,41 @@
       });
     });
   }
-  // Bounded change hints, without task contents or user names. A transaction
-  // preserves concurrent writers; interrupted/older clients force a full pull.
+  // Bounded change hints, without task contents or user names.
+  function writeClock(tx, snapshot, clock, revision, changes) {
+    var state = snapshot.exists ? snapshot.data() : {};
+    var old = state.syncJournal;
+    var valid = old && old.clock === state.updatedAt && Array.isArray(old.batches);
+    var batches = valid ? old.batches.slice() : [];
+    batches.push({ previous: valid ? old.revision : null, revision: revision, changes: changes });
+    while (batches.length > 20 || (batches.length > 1 && JSON.stringify(batches).length > 180000)) batches.shift();
+    var journal = JSON.stringify(batches).length <= 180000 ? { revision: revision, clock: clock, batches: batches } : null;
+    tx.set(stateRef(), { updatedAt: clock, schemaVersion: PMS.schema.VERSION, writer: PAGE_ID, hasData: true, syncJournal: journal }, { merge: true });
+  }
+
   function publishClock(sharedWrite) {
     if (!sharedWrite) return stateRef().set({ updatedAt: now() }, { merge: true });
     var revision = PAGE_ID + ":" + Date.now() + ":" + (++journalSequence);
     return firestore.runTransaction(function (tx) {
       return tx.get(stateRef()).then(function (snap) {
-        var state = snap.exists ? snap.data() : {};
-        var old = state.syncJournal;
-        var valid = old && old.clock === state.updatedAt && Array.isArray(old.batches);
         var changes = {};
         Object.keys(pendingJournal).forEach(function (cname) { changes[cname] = Object.keys(pendingJournal[cname]); });
-        var clock = now();
-        var batches = valid ? old.batches.slice() : [];
-        batches.push({ previous: valid ? old.revision : null, revision: revision, changes: changes });
-        while (batches.length > 20 || (batches.length > 1 && JSON.stringify(batches).length > 180000)) batches.shift();
-        var journal = JSON.stringify(batches).length <= 180000 ? { revision: revision, clock: clock, batches: batches } : null;
-        tx.set(stateRef(), { updatedAt: clock, schemaVersion: PMS.schema.VERSION, writer: PAGE_ID, hasData: true, syncJournal: journal }, { merge: true });
+        writeClock(tx, snap, now(), revision, changes);
       });
     });
   }
 
-  function deltaChanges(state) {
+  function deltaChanges(state, baselineRevision) {
+    var knownRevision = baselineRevision || journalRevision;
     var journal = state.syncJournal;
-    if (!journalRevision || !journal || journal.clock !== state.updatedAt || !Array.isArray(journal.batches)) return null;
-    if (journal.revision === journalRevision) return {};
+    if (!knownRevision || !journal || journal.clock !== state.updatedAt || !Array.isArray(journal.batches)) return null;
+    if (journal.revision === knownRevision) return {};
     if (journal.batches.length > 20 || journal.batches.some(function (batch) {
       return !batch || typeof batch.revision !== "string" || !batch.changes || Object.keys(batch.changes).some(function (cname) {
         return !Array.isArray(batch.changes[cname]) || batch.changes[cname].some(function (id) { return typeof id !== "string" || !id || id.indexOf("/") !== -1; });
       });
     })) return null;
-    var revision = journalRevision, found = false, changes = {};
+    var revision = knownRevision, found = false, changes = {};
     journal.batches.forEach(function (batch) {
       if (batch.previous !== revision) return;
       found = true; revision = batch.revision;
@@ -179,23 +191,25 @@
     return found && revision === journal.revision ? changes : null;
   }
 
-  function readDelta(changes, remoteUpdated) {
+  function readDelta(changes, remoteUpdated, base, read) {
     var obj = { schemaVersion: PMS.schema.VERSION, meta: { updatedAt: remoteUpdated } };
     // Rebuild from acknowledged remote baselines, never from pending local edits.
-    COLLECTIONS.forEach(function (cname) {
+    var collections = COLLECTIONS.filter(function (name) { return !conserveCloudReads() || name !== "activities"; });
+    collections.forEach(function (cname) {
+      if (base) { obj[cname] = PMS.utils.deepClone(base[cname]); return; }
       var mirror = mirrorFor(cname);
       obj[cname] = APPEND_COLS.indexOf(cname) !== -1
         ? (PMS.store.data[cname] || []).filter(function (row) { return mirror[row.id]; }).map(function (row) { return PMS.utils.deepClone(row); })
         : Object.keys(mirror).map(function (id) { return PMS.utils.deepClone(mirror[id].snapshot); });
     });
-    if (COLLECTIONS.some(function (cname) { return obj[cname].length !== Object.keys(mirrorFor(cname)).length || obj[cname].some(function (row) { return !row || !row.id; }); })) return Promise.resolve(null);
+    if (collections.some(function (cname) { return !Array.isArray(obj[cname]) || (!base && obj[cname].length !== Object.keys(mirrorFor(cname)).length) || obj[cname].some(function (row) { return !row || !row.id; }); })) return Promise.resolve(null);
     if (Object.keys(changes).some(function (cname) { return WHOLE_COLS.indexOf(cname) === -1 && changes[cname].data; })) return Promise.resolve(null);
-    return Promise.all(Object.keys(changes).map(function (cname) {
+    return Promise.all(Object.keys(changes).filter(function (name) { return collections.indexOf(name) !== -1; }).map(function (cname) {
       if (WHOLE_COLS.indexOf(cname) !== -1) {
-        return colRef(cname).get().then(function (snap) { obj[cname] = snap.exists && Array.isArray(snap.data().items) ? snap.data().items : []; });
+        return read(colRef(cname)).then(function (snap) { obj[cname] = snap.exists && Array.isArray(snap.data().items) ? snap.data().items : []; });
       }
       return Promise.all(Object.keys(changes[cname]).map(function (id) {
-        return recordRef(cname, id).get().then(function (snap) {
+        return read(recordRef(cname, id)).then(function (snap) {
           obj[cname] = obj[cname].filter(function (row) { return row.id !== id; });
           if (snap.exists) obj[cname].push(snap.data());
         });
@@ -222,14 +236,12 @@
   function now() { return new Date().toISOString(); }
 
   function config() {
-    // Per-device override (saved from the Settings UI) wins when present,
-    // otherwise fall back to the embedded build config so that a deployed
-    // site connects automatically on every device with zero setup.
+    var emb = embedded();
+    if (PMS.cloudProjectLocked) return emb;
     var local = null;
     try { local = JSON.parse(window.localStorage.getItem(CONFIG_KEY) || "null"); }
     catch (e) { local = null; }
     if (local && local.projectId) return local;
-    var emb = window.PMS.cloudConfig || {};
     if (emb.projectId) return emb;
     return local;
   }
@@ -237,6 +249,7 @@
   function embedded() { return window.PMS.cloudConfig || {}; }
 
   function saveConfig(c) {
+    if (PMS.cloudProjectLocked) return;
     try { window.localStorage.setItem(CONFIG_KEY, JSON.stringify(c)); } catch (e) {}
   }
 
@@ -384,6 +397,43 @@
   // Resolves with the newest-first event list. Admin-only by design: the rules
   // deny these documents to everyone else, and a non-admin simply gets the
   // local cache rather than a failed read.
+  function activityPage(cursor) {
+    if (!enabled || !identity().isAdmin) return Promise.reject(new Error("activity-unavailable"));
+    var uid = identity().cloudUid;
+    return ensureReady().then(function () {
+      return Promise.all(["activities", "account_events"].map(function (name, index) {
+        if (cursor && !cursor[index]) return { rows: [], next: null };
+        var query = recordCol(name).orderBy("at", "desc").limit(25);
+        if (cursor) query = query.startAfter(cursor[index]);
+        return query.get({ source: "server" }).then(function (snapshot) {
+          return {
+            rows: snapshot.docs.map(function (doc) {
+              var row = doc.data();
+              if (!index) return row;
+              return Object.assign({}, row, { entity: "account", entityName: row.target || row.entityName || row.detail,
+                action: row.action || row.kind || row.detail, accountEvent: true });
+            }),
+            next: snapshot.size === 25 ? snapshot.docs[snapshot.size - 1] : null
+          };
+        });
+      }));
+    }).then(function (pages) {
+      if (identity().cloudUid !== uid || !identity().isAdmin) throw new Error("activity-unavailable");
+      return { rows: pages.flatMap(function (page) { return page.rows; }), cursor: pages.map(function (page) { return page.next; }) };
+    });
+  }
+
+  async function clearCloudActivity() {
+    if (!enabled || !identity().isAdmin) throw new Error("activity-unavailable");
+    var db = await ensureReady();
+    var snapshot = await recordCol("activities").get({ source: "server" });
+    for (var index = 0; index < snapshot.size; index += 400) {
+      var batch = db.batch();
+      snapshot.docs.slice(index, index + 400).forEach(function (doc) { batch.delete(doc.ref); });
+      await batch.commit();
+    }
+  }
+
   function accountEvents() {
     if (!isAdminReader()) return Promise.resolve([]);
     var cached = (PMS.store.data && PMS.store.data.accountEvents) || [];
@@ -458,6 +508,10 @@
     if (existing) { try { existing.delete(); } catch (e) {} }
     var app = window.firebase.initializeApp(c, APP_NAME);
     firestore = window.firebase.firestore(app);
+    if (PMS.cloudEmulatorHost && c.projectId === "demo-zms") {
+      firestore.useEmulator(PMS.cloudEmulatorHost, 8085);
+      window.firebase.auth(app).useEmulator("http://" + PMS.cloudEmulatorHost + ":9099");
+    }
     return Promise.resolve(firestore);
   }
 
@@ -485,6 +539,135 @@
       });
     });
   }
+  function inboxAccess() {
+    return authx().then(function (auth) {
+      var profile = PMS.auth.currentUser();
+      if (!profile || !auth.currentUser || profile.cloudUid !== auth.currentUser.uid) throw new Error("notification-session");
+      return {
+        uid: profile.cloudUid,
+        items: firestore.collection("zms_notification_inboxes").doc(profile.cloudUid).collection("items")
+      };
+    });
+  }
+
+  function notificationMessaging() {
+    return inboxAccess().then(function (access) {
+      var ready = window.firebase.messaging ? Promise.resolve()
+        : injectScript("https://www.gstatic.com/firebasejs/" + SDK_VERSION + "/firebase-messaging-compat.js");
+      return ready.then(function () {
+        if (!window.firebase.messaging.isSupported()) throw new Error("push-unsupported");
+        return { access: access, messaging: window.firebase.messaging(window.firebase.app(APP_NAME)) };
+      });
+    });
+  }
+
+  function activePushWorker(registration) {
+    if (registration.active?.state === "activated") return Promise.resolve(registration);
+    var worker = registration.active || registration.installing || registration.waiting;
+    if (!worker) return Promise.reject(new Error("push-worker-not-ready"));
+    return new Promise(function (resolve, reject) {
+      var timeout = setTimeout(function () { finish(false); }, 12000);
+      function finish(ready) {
+        clearTimeout(timeout);
+        worker.removeEventListener("statechange", check);
+        if (ready) resolve(registration);
+        else reject(new Error("push-worker-not-ready"));
+      }
+      function check() {
+        if (registration.active?.state === "activated") finish(true);
+        else if (worker.state === "redundant") finish(false);
+      }
+      worker.addEventListener("statechange", check);
+      check();
+    });
+  }
+
+  function installationAuthRejected(error) {
+    return !!(error && error.code === "messaging/token-subscribe-failed" &&
+      /missing required authentication credential|unauthenticated|invalid authentication credentials/i.test(error.message || ""));
+  }
+
+  function pushRegistrationToken(messaging, options) {
+    return messaging.getToken(options).catch(function (error) {
+      if (!installationAuthRejected(error)) throw error;
+      var ready = window.firebase.installations ? Promise.resolve()
+        : injectScript("https://www.gstatic.com/firebasejs/" + SDK_VERSION + "/firebase-installations-compat.js");
+      return ready.then(function () {
+        return window.firebase.installations(window.firebase.app(APP_NAME)).getToken(true);
+      }).then(function () {
+        return messaging.getToken(options);
+      }).catch(function (retryError) {
+        if (!installationAuthRejected(retryError)) throw retryError;
+        throw new Error("push-installation-auth");
+      });
+    });
+  }
+
+  function enableInboxPush() {
+    return notificationMessaging().then(function (service) {
+      return navigator.serviceWorker.register(new URL("service-worker.js", document.baseURI).href)
+        .then(activePushWorker).then(function (registration) {
+        var options = { serviceWorkerRegistration: registration };
+        if (PMS.cloudConfig && PMS.cloudConfig.vapidKey) options.vapidKey = PMS.cloudConfig.vapidKey;
+        return pushRegistrationToken(service.messaging, options);
+      }).then(function (token) {
+        if (!token) throw new Error("push-no-token");
+        return firestore.collection("zms_notification_devices").doc(token).set({ uid: service.access.uid })
+          .then(function () {
+            try {
+              window.localStorage.setItem(PUSH_DEVICE_KEY, token);
+              window.localStorage.setItem(PUSH_OWNER_KEY, service.access.uid);
+            } catch (e) {}
+          });
+      });
+    });
+  }
+
+  function inboxPushRegistered(uid) {
+    try {
+      return !!window.localStorage.getItem(PUSH_DEVICE_KEY) && window.localStorage.getItem(PUSH_OWNER_KEY) === uid;
+    } catch (e) { return false; }
+  }
+
+  function clearNotificationDevice(token) {
+    try {
+      if (window.localStorage.getItem(PUSH_DEVICE_KEY) === token) {
+        window.localStorage.removeItem(PUSH_DEVICE_KEY);
+        window.localStorage.removeItem(PUSH_OWNER_KEY);
+      }
+    } catch (e) {}
+  }
+
+  function notificationToken() {
+    try { return window.localStorage.getItem(PUSH_DEVICE_KEY); } catch (e) { return null; }
+  }
+
+  function unregisterNotificationDevice() {
+    var token = notificationToken();
+    if (!token || !firestore) return Promise.resolve();
+    return firestore.collection("zms_notification_devices").doc(token).delete().then(function () {
+      clearNotificationDevice(token);
+    });
+  }
+
+  function disableInboxPush() {
+    return notificationMessaging().then(function (service) {
+      var token = notificationToken();
+      return service.messaging.deleteToken().then(function () {
+        clearNotificationDevice(token);
+        if (token && firestore) {
+          firestore.collection("zms_notification_devices").doc(token).delete().catch(function () {});
+        }
+      });
+    });
+  }
+
+  if (PMS.bus) {
+    PMS.bus.on("auth:logout", function () {
+      unregisterNotificationDevice().catch(function () {});
+    });
+  }
+
   function bootRef() { return docRef("zms_auth/bootstrap"); }
   function cloudUserRef(uid) { return docRef("zms_auth_users/" + uid); }
 
@@ -515,7 +698,7 @@
         at: now(), updatedAt: now(), ts: Date.now(),
         kind: kind,
         actor: idn.user ? (idn.user.name || idn.user.username || idn.user.email || "") : "",
-        actorId: idn.user ? idn.user.id : null,
+        actorId: (idn.user && idn.user.id) || null,
         actorUid: idn.cloudUid || null,
         actorRole: idn.role || null,
         target: target || null,
@@ -700,9 +883,10 @@
       // is attributed to the account being signed into rather than to
       // "unknown". If the local session is already the same user, identity()
       // resolves the real name anyway.
-      return recordAccountEvent("account.signin", res.email, "signed in as " + res.role,
-        {cloudUid: res.uid, email: res.email, name: res.displayName || res.email, role: res.role})
-        .then(function () { return res; });
+      // Start the audit write without waiting for Firestore to acknowledge it.
+      recordAccountEvent("account.signin", res.email, "signed in as " + res.role,
+        {cloudUid: res.uid, email: res.email, name: res.displayName || res.email, role: res.role});
+      return res;
     }).catch(function (e) {
       // A FAILED sign-in is recorded too: repeated failures against one account
       // are exactly what an admin needs to see. Only the target email and the
@@ -909,7 +1093,7 @@
   function resolveConflict(key, keepLocal) {
     var conflict = conflicts[key];
     var owner = identity().cloudUid || (identity().user && identity().user.id);
-    if (!conflict || !owner || conflict.owner !== owner) return false;
+    if (!conflict || !owner || conflict.owner !== owner || (keepLocal && requiresCloudConfirmation())) return false;
     var cname = conflict.collection, id = conflict.id;
     var current = (PMS.store.data[cname] || []).find(function (row) { return row.id === id; });
     var remote = conflict.remote, base = conflict.base || remote || {};
@@ -978,6 +1162,399 @@
     return null;
   }
 
+  function taskEventSnapshot(task) {
+    if (!task) return null;
+    return ["title", "status", "projectId", "assignees", "createdByCloudUid", "createdByPersonId"]
+      .reduce(function (result, key) {
+        result[key] = task[key] === undefined ? null : task[key];
+        return result;
+      }, {});
+  }
+
+  function recordTaskEvent(tx, collection, id, before, after) {
+    var hosted = PMS.cloudConfig;
+    if (collection !== "tasks" || !hosted || !hosted.notificationJournal || config()?.projectId !== hosted.projectId) return;
+    if (before && after && mirrorStore.equal(before, after)) return;
+    var priorTask = taskEventSnapshot(before);
+    var nextTask = taskEventSnapshot(after);
+    tx.set(firestore.collection("zms_notification_events").doc(), {
+      taskId: id,
+      kind: !priorTask ? "added" : !nextTask ? "deleted" : priorTask.status !== nextTask.status ? "statusChanged" : "updated",
+      task: nextTask || priorTask,
+      createdAt: window.firebase.firestore.FieldValue.serverTimestamp()
+    });
+  }
+
+  var confirmedWriteVersion = 0;
+  var pendingTaskStatuses = new Set();
+  var uncertainTaskStatuses = new Map();
+
+  function definitiveStatusFailure(error) {
+    return ["permission-denied", "invalid-argument", "not-found", "unauthenticated", "aborted", "failed-precondition"].includes(error.code)
+      || ["cloud-status-conflict", "cloud-status-blocked", "cloud-unavailable", "cloud-session"].includes(error.message);
+  }
+
+  function statusOperation(key) {
+    if (uncertainTaskStatuses.has(key)) return uncertainTaskStatuses.get(key);
+    try { return JSON.parse(window.sessionStorage.getItem(PMS.storageKey("zms:status:" + key))); }
+    catch (error) { return null; }
+  }
+
+  function storeStatusOperation(key, operation) {
+    if (operation) uncertainTaskStatuses.set(key, operation);
+    else uncertainTaskStatuses.delete(key);
+    try {
+      if (operation) window.sessionStorage.setItem(PMS.storageKey("zms:status:" + key), JSON.stringify(operation));
+      else window.sessionStorage.removeItem(PMS.storageKey("zms:status:" + key));
+    } catch (error) {}
+  }
+
+  function taskReceipt(uid, operation) {
+    return docRef("zms_task_save_receipts/" + uid + "/operations/" + operation.id);
+  }
+
+  function confirmTaskReceipt(uid, operation) {
+    return taskReceipt(uid, operation).get({ source: "server" }).then(function (receipt) {
+      if (!receipt.exists) return null;
+      return recordRef("tasks", operation.taskId).get({ source: "server" }).then(function (snap) {
+        return { task: snap.exists ? snap.data() : null, recovered: true };
+      }, function (error) {
+        if (error.code === "permission-denied") return { task: null, recovered: true };
+        throw error;
+      });
+    });
+  }
+
+  function requiresCloudConfirmation() {
+    var hosted = PMS.cloudConfig;
+    return !!(hosted && hosted.confirmCloudStatus && config()?.projectId === hosted.projectId);
+  }
+
+  function validateConfirmedStatus(tx, task, status, dependencies) {
+    if (!PMS.repos || !PMS.repos.tasks.cloudStatusAllowed) return Promise.resolve();
+    if (dependencies) task = Object.assign({}, task, { dependencies: dependencies });
+    var data = PMS.repos.scopedData();
+    var visible = new Set((data.tasks || []).map(function (row) { return row.id; }));
+    var related = new Set([task.id]);
+    PMS.dependencies.predecessors(task).forEach(function (link) {
+      if (identity().role !== "member" || visible.has(link.id)) related.add(link.id);
+    });
+    var children = new Map();
+    (data.tasks || []).forEach(function (row) {
+      if (!row.parentTaskId) return;
+      if (!children.has(row.parentTaskId)) children.set(row.parentTaskId, []);
+      children.get(row.parentTaskId).push(row.id);
+    });
+    related.forEach(function (id) {
+      (children.get(id) || []).forEach(function (child) { related.add(child); });
+    });
+    var reads = [];
+    related.forEach(function (id) {
+      if (id !== task.id) reads.push(tx.get(recordRef("tasks", id)));
+    });
+    var subtasks = (data.subtasks || []).filter(function (row) { return related.has(row.taskId); });
+    return Promise.all([
+      Promise.all(reads),
+      Promise.all(subtasks.map(function (row) { return tx.get(recordRef("subtasks", row.id)); }))
+    ]).then(function (snapshots) {
+      var remoteTasks = snapshots[0].filter(function (snap) { return snap.exists; }).map(function (snap) { return snap.data(); });
+      var remoteSubtasks = snapshots[1].filter(function (snap) { return snap.exists; }).map(function (snap) { return snap.data(); });
+      var checked = Object.assign({}, data, { tasks: [task].concat(remoteTasks), subtasks: remoteSubtasks });
+      if (!PMS.repos.tasks.cloudStatusAllowed(checked, task, status)) throw new Error("cloud-status-blocked");
+    });
+  }
+
+  function saveTaskStatus(task, status, entry) {
+    if (pendingTaskStatuses.has(task.id) || taskMutationInFlight) return Promise.resolve(false);
+    pendingTaskStatuses.add(task.id);
+    PMS.bus.emit("cloud:confirming", { busy: true });
+    var uid = identity().cloudUid;
+    var durable = requiresCloudConfirmation();
+    var key = uid + "/" + task.id;
+    var uncertain = durable ? statusOperation(key) : null;
+    var operation = uncertain || { id: PMS.ids.uuid(), taskId: task.id, previousStatus: task.status, status: status, entry: entry };
+    var checking = !!uncertain;
+    var request = pushQueue.then(function () {
+      if (!uid || !enabled || quotaBlocked() || (PMS.network && !PMS.network.isOnline())) throw new Error("cloud-unavailable");
+      return authx().then(function (auth) {
+        if (!auth.currentUser || auth.currentUser.uid !== uid || identity().cloudUid !== uid) throw new Error("cloud-session");
+        var ref = recordRef("tasks", task.id);
+        var clock = now();
+        var journal = durable && identity().role !== "member";
+        var revision = PAGE_ID + ":" + Date.now() + ":" + (++journalSequence);
+        if (durable) storeStatusOperation(key, operation);
+        var prior = uncertain ? confirmTaskReceipt(uid, operation) : Promise.resolve(null);
+        return prior.then(function (receipt) {
+          if (receipt) return receipt;
+          return firestore.runTransaction(function (tx) {
+            return Promise.all([tx.get(ref), journal ? tx.get(stateRef()) : null, uncertain ? tx.get(taskReceipt(uid, operation)) : null]).then(function (snapshots) {
+              var snapshot = snapshots[0];
+              if (snapshots[2]?.exists) return { task: snapshot.exists ? snapshot.data() : null, recovered: true };
+              if (!snapshot.exists || snapshot.data().status !== operation.previousStatus) throw new Error("cloud-status-conflict");
+              var remote = snapshot.data();
+              var check = durable ? validateConfirmedStatus(tx, remote, operation.status) : Promise.resolve();
+              return check.then(function () {
+                var patch = { status: operation.status, updatedAt: clock };
+                var next = Object.assign({}, remote, patch);
+                tx.update(ref, patch);
+                if (operation.entry) tx.set(recordRef("activities", operation.entry.id), operation.entry);
+                if (durable) tx.set(taskReceipt(uid, operation), {
+                  taskId: task.id, status: operation.status, createdAt: window.firebase.firestore.FieldValue.serverTimestamp()
+                });
+                recordTaskEvent(tx, "tasks", task.id, remote, next);
+                if (journal) writeClock(tx, snapshots[1], clock, revision,
+                  operation.entry ? { tasks: [task.id], activities: [operation.entry.id] } : { tasks: [task.id] });
+                else tx.set(stateRef(), { updatedAt: clock }, { merge: true });
+                return { task: next };
+              });
+            });
+          });
+        }).catch(function (error) {
+          if (!durable || definitiveStatusFailure(error)) {
+            if (durable) storeStatusOperation(key, null);
+            throw error;
+          }
+          storeStatusOperation(key, operation);
+          checking = true;
+          return confirmTaskReceipt(uid, operation);
+        });
+      }).then(function (result) {
+        if (!result) {
+          PMS.toast.show(PMS.i18n.t("cloud.statusUnknown"), "error");
+          return false;
+        }
+        if (durable) storeStatusOperation(key, null);
+        confirmedWriteVersion++;
+        if (identity().cloudUid !== uid) return false;
+        var next = result.task;
+        var activity = operation.entry;
+        var tasks = PMS.utils.deepClone(mirrorFor("tasks"));
+        if (next) tasks[task.id] = recordTrack("tasks", next);
+        else delete tasks[task.id];
+        setMirrorFor("tasks", tasks);
+        if (activity) {
+          var activities = PMS.utils.deepClone(mirrorFor("activities"));
+          activities[activity.id] = true;
+          setMirrorFor("activities", activities);
+        }
+        applying = true;
+        try {
+          PMS.store.commit(function (data) {
+            var index = data.tasks.findIndex(function (row) { return row.id === task.id; });
+            if (index !== -1 && next) data.tasks[index] = next;
+            else if (index !== -1) data.tasks.splice(index, 1);
+            if (activity && identity().role !== "member" && !data.activities.some(function (row) { return row.id === activity.id; })) {
+              data.activities.unshift(activity);
+            }
+          }, "cloud-status-confirmed", { confirmedCloudWrite: true });
+        } finally { applying = false; }
+        lastPushed = Date.now();
+        PMS.bus.emit("cloud:state", { pushed: true });
+        return true;
+      });
+    });
+    pushQueue = request.catch(function () {});
+    return request.then(function (saved) {
+      if (saved) PMS.toast.show(PMS.i18n.t(checking ? "cloud.statusRecovered" : "cloud.statusConfirmed"), "success");
+      return saved && (!checking || operation.status === status);
+    }).catch(function (error) {
+      noteQuota(error);
+      if (identity().cloudUid === uid) {
+        var message = error.message === "cloud-status-conflict" ? "cloud.statusChangedRemotely"
+          : error.message === "cloud-status-blocked" ? "cloud.statusBlockedRemotely"
+          : checking ? "cloud.statusUnknown" : "cloud.statusNotConfirmed";
+        PMS.toast.show(PMS.i18n.t(message), "error");
+        if (error.message === "cloud-status-conflict" || error.message === "cloud-status-blocked") pull("merge");
+      }
+      return false;
+    }).finally(function () {
+      pendingTaskStatuses.delete(task.id);
+      PMS.bus.emit("cloud:confirming", { busy: pendingTaskStatuses.size > 0 });
+    });
+  }
+
+  var taskMutationInFlight = false;
+  var pendingTaskMutations = new Map();
+
+  function taskMutationFor(uid) {
+    if (pendingTaskMutations.has(uid)) return pendingTaskMutations.get(uid);
+    try {
+      var saved = JSON.parse(window.sessionStorage.getItem(PMS.storageKey("zms:task-mutation:" + uid)));
+      return saved && saved.uid === uid && Array.isArray(saved.changes) ? saved : null;
+    } catch (error) { return null; }
+  }
+
+  function keepTaskMutation(uid, mutation) {
+    if (mutation) pendingTaskMutations.set(uid, mutation);
+    else pendingTaskMutations.delete(uid);
+    try {
+      if (mutation) window.sessionStorage.setItem(PMS.storageKey("zms:task-mutation:" + uid), JSON.stringify(mutation));
+      else window.sessionStorage.removeItem(PMS.storageKey("zms:task-mutation:" + uid));
+    } catch (error) {}
+  }
+
+  function saveTaskMutation(patches) {
+    if (!patches.length) return Promise.resolve(true);
+    var uid = identity().cloudUid;
+    if (taskMutationInFlight || pendingTaskStatuses.size) {
+      PMS.toast.show(PMS.i18n.t("cloud.confirmingStatus"), "info");
+      return Promise.resolve(false);
+    }
+    var changes = patches.flatMap(function (patch) {
+      return (patch.records || []).map(function (record) { return Object.assign({ collection: patch.key }, record); });
+    });
+    var previous = taskMutationFor(uid);
+    var activeMutation = previous || { id: PMS.ids.uuid(), uid: uid, changes: changes };
+    var recovering = !!previous;
+    var records = activeMutation.changes.filter(function (change) { return change.collection !== "activities"; });
+    var activities = activeMutation.changes.filter(function (change) { return change.collection === "activities"; });
+    var anchor = records[0];
+    if (!anchor || patches.some(function (patch) { return !patch.records; }) ||
+        records.some(function (change) { return !RECORD_COLS.includes(change.collection); }) ||
+        activities.some(function (change) { return change.before || !change.after; })) {
+      PMS.toast.show(PMS.i18n.t("cloud.statusNotConfirmed"), "error");
+      return Promise.resolve(false);
+    }
+    taskMutationInFlight = true;
+    PMS.bus.emit("cloud:confirming", { busy: true, taskMutation: true });
+    var request = pushQueue.then(function () {
+      if (!uid || !enabled || quotaBlocked() || (PMS.network && !PMS.network.isOnline())) throw new Error("cloud-unavailable");
+      return authx().then(function (auth) {
+        if (!auth.currentUser || auth.currentUser.uid !== uid || identity().cloudUid !== uid) throw new Error("cloud-session");
+        keepTaskMutation(uid, activeMutation);
+        var receipt = docRef("zms_task_mutation_receipts/" + uid + "/operations/" + activeMutation.id);
+        function recover() {
+          return receipt.get({ source: "server" }).then(function (saved) {
+            if (!saved.exists) return null;
+            return Promise.all(records.map(function (change) {
+              return recordRef(change.collection, change.id).get({ source: "server" }).then(function (snap) {
+                return Object.assign({}, change, { after: snap.exists ? snap.data() : null });
+              }, function (error) {
+                if (error.code === "permission-denied") return Object.assign({}, change, { after: null });
+                throw error;
+              });
+            }));
+          });
+        }
+        var clock = now();
+        var revision = PAGE_ID + ":" + Date.now() + ":" + (++journalSequence);
+        return (recovering ? recover() : Promise.resolve(null)).then(function (saved) {
+          if (saved) return saved;
+          return firestore.runTransaction(function (tx) {
+            return Promise.all([
+              Promise.all(records.map(function (change) { return tx.get(recordRef(change.collection, change.id)); })),
+              tx.get(stateRef()),
+              tx.get(receipt)
+            ]).then(function (snapshots) {
+              var alreadySaved = snapshots[2].exists;
+              var results = records.map(function (change, index) {
+                var snap = snapshots[0][index], remote = snap.exists ? snap.data() : null;
+                if (alreadySaved) return Object.assign({}, change, { after: remote });
+                if ((!change.before && remote) || (change.before && !remote) ||
+                    (!change.after && remote && change.before.updatedAt !== remote.updatedAt)) {
+                  throw new Error("cloud-status-conflict");
+                }
+                var next = change.after;
+                if (change.before && change.after) {
+                  try { next = mirrorStore.mergeRecord(change.before, change.after, remote); }
+                  catch (error) { throw new Error("cloud-status-conflict"); }
+                }
+                return Object.assign({}, change, { remote: remote, after: next });
+              });
+              if (alreadySaved) return results;
+              var modified = results.filter(function (change) { return !mirrorStore.equal(change.remote, change.after); });
+              if (!modified.length) return results;
+              var data = PMS.repos ? PMS.repos.scopedData() : null;
+              if (data && PMS.dependencies && results.some(function (change) {
+                return change.collection === "tasks" && change.after &&
+                  PMS.dependencies.wouldCycleWith(data, change.id, change.after.dependencies || []);
+              })) throw new Error("cloud-status-blocked");
+              return Promise.all(results.filter(function (change) {
+                return change.collection === "tasks" && change.remote && change.after && change.remote.status !== change.after.status;
+              }).map(function (change) {
+                return validateConfirmedStatus(tx, change.remote, change.after.status, change.after.dependencies);
+              })).then(function () {
+                var journal = {};
+                modified.forEach(function (change) {
+                  var ref = recordRef(change.collection, change.id);
+                  if (change.after) tx.set(ref, change.after);
+                  else tx.delete(ref);
+                  recordTaskEvent(tx, change.collection, change.id, change.remote, change.after);
+                  (journal[change.collection] || (journal[change.collection] = [])).push(change.id);
+                });
+                activities.forEach(function (change) {
+                  tx.set(recordRef("activities", change.id), change.after);
+                  (journal.activities || (journal.activities = [])).push(change.id);
+                });
+                tx.set(receipt, { collection: "zms_" + modified[0].collection, id: modified[0].id,
+                  createdAt: window.firebase.firestore.FieldValue.serverTimestamp() });
+                if (identity().role === "member") tx.set(stateRef(), { updatedAt: clock }, { merge: true });
+                else writeClock(tx, snapshots[1], clock, revision, journal);
+                return results;
+              });
+            });
+          });
+        }).catch(function (error) {
+          if (definitiveStatusFailure(error)) {
+            keepTaskMutation(uid, null);
+            throw error;
+          }
+          keepTaskMutation(uid, activeMutation);
+          recovering = true;
+          return recover();
+        }).then(function (saved) {
+          if (!saved) {
+            PMS.toast.show(PMS.i18n.t("cloud.taskSaveUnknown"), "error");
+            return false;
+          }
+          keepTaskMutation(uid, null);
+          confirmedWriteVersion++;
+          if (identity().cloudUid !== uid) return false;
+          saved.concat(activities).forEach(function (change) {
+            var mirror = PMS.utils.deepClone(mirrorFor(change.collection));
+            if (change.after) mirror[change.id] = change.collection === "activities" ? true : recordTrack(change.collection, change.after);
+            else delete mirror[change.id];
+            setMirrorFor(change.collection, mirror);
+          });
+          applying = true;
+          try {
+            PMS.store.commit(function (data) {
+              saved.concat(activities).forEach(function (change) {
+                if (change.collection === "activities" && identity().role === "member") return;
+                var rows = data[change.collection] || (data[change.collection] = []);
+                var index = rows.findIndex(function (row) { return row.id === change.id; });
+                if (index !== -1 && change.after) rows[index] = change.after;
+                else if (index !== -1) rows.splice(index, 1);
+                else if (change.after) {
+                  if (change.collection === "activities") rows.unshift(change.after);
+                  else rows.push(change.after);
+                }
+              });
+            }, "cloud-task-confirmed", { confirmedCloudWrite: true });
+          } finally { applying = false; }
+          lastPushed = Date.now();
+          PMS.bus.emit("cloud:state", { pushed: true });
+          PMS.toast.show(PMS.i18n.t(recovering ? "cloud.taskSaveRecovered" : "cloud.taskSaveConfirmed"), "success");
+          return !recovering;
+        });
+      });
+    });
+    pushQueue = request.catch(function () {});
+    return request.catch(function (error) {
+      noteQuota(error);
+      if (identity().cloudUid === uid) {
+        PMS.toast.show(PMS.i18n.t(recovering ? "cloud.taskSaveUnknown" :
+          error.message === "cloud-status-conflict" ? "cloud.taskSaveConflict" :
+          error.message === "cloud-status-blocked" ? "cloud.statusBlockedRemotely" : "cloud.taskSaveRejected"), "error");
+        if (error.message === "cloud-status-conflict") pull("merge");
+      }
+      return false;
+    }).finally(function () {
+      taskMutationInFlight = false;
+      PMS.bus.emit("cloud:confirming", { busy: pendingTaskStatuses.size > 0 });
+    });
+  }
+
   function writeRecord(cname, rec, snap, mirrorUpdates, statusOnly) {
     var ref = recordRef(cname, rec.id);
     return firestore.runTransaction(function (tx) {
@@ -986,7 +1563,10 @@
         if (!snap) {
           if (remote && !mirrorStore.equal(remote, rec)) throw rememberConflict(cname, rec.id, rec, remote, remote,
             new Error("sync-conflict: " + rec.id + " already exists"));
-          if (!remote) tx.set(ref, PMS.utils.deepClone(rec));
+          if (!remote) {
+            tx.set(ref, PMS.utils.deepClone(rec));
+            recordTaskEvent(tx, cname, rec.id, null, rec);
+          }
           return remote || rec;
         }
         if (!remote) throw rememberConflict(cname, rec.id, rec, null, snap.snapshot,
@@ -1017,6 +1597,7 @@
           });
           tx.update(ref, payload);
         } else tx.set(ref, merged);
+        recordTaskEvent(tx, cname, rec.id, remote, merged);
         return merged;
       });
     }).then(function (merged) {
@@ -1045,6 +1626,7 @@
         if (snap.data().updatedAt !== baseline.updatedAt) throw rememberConflict(cname, id, null, snap.data(), baseline.snapshot,
           new Error("sync-conflict: edited remotely before deletion " + id));
         tx.delete(ref);
+        recordTaskEvent(tx, cname, id, snap.data(), null);
       });
     });
   }
@@ -1052,22 +1634,9 @@
   // Reference data still uses one Firestore document, but must merge within
   // a transaction: a stale client changing a task must not erase new people,
   // departments or status definitions written by another user.
-  function referenceRows(cname, rows) {
-    if (cname !== "savedFilters") return rows;
-    // Older clients stored unselected task filter controls as undefined.
-    return rows.map(function (row) {
-      var query = row.query;
-      if (!query || !Object.keys(query).some(function (key) { return query[key] === undefined; })) return row;
-      query = Object.assign({}, query);
-      Object.keys(query).forEach(function (key) {
-        if (query[key] === undefined) delete query[key];
-      });
-      return Object.assign({}, row, {query: query});
-    });
-  }
   function referenceUnchanged(cname, rows) {
     var baseline = mirrorFor(cname);
-    return Object.keys(baseline).length === rows.length && referenceRows(cname, rows).every(function (row) {
+    return Object.keys(baseline).length === rows.length && rows.every(function (row) {
       return baseline[row.id] && baseline[row.id].snapshot && mirrorStore.equal(baseline[row.id].snapshot, row);
     });
   }
@@ -1075,7 +1644,6 @@
     var ref = colRef(cname), baseline = mirrorFor(cname), merged;
     // A task edit must not read and rewrite all seven reference documents.
     if (referenceUnchanged(cname, localRows)) return Promise.resolve();
-    localRows = referenceRows(cname, localRows);
     return firestore.runTransaction(function (tx) {
       return tx.get(ref).then(function (snap) {
         var remoteRows = snap.exists && Array.isArray(snap.data().items) ? snap.data().items : [];
@@ -1104,16 +1672,14 @@
       Object.keys(baseline).forEach(function (id) { mirrorUpdates[id] = null; });
       merged.forEach(function (row) { mirrorUpdates[row.id] = recordTrack(cname, row); });
       // Preserve newer local changes made while the request was running.
-      var currentRows = referenceRows(cname, PMS.store.data[cname] || []);
-      if (mirrorStore.equal(currentRows, localRows)) {
+      if (mirrorStore.equal(PMS.store.data[cname], localRows)) {
         applying = true;
         try { PMS.store.commit(function (data) { data[cname] = PMS.utils.deepClone(merged); }, 'cloud-merge'); }
         finally { applying = false; }
       } else {
         // A newer local edit cannot make remote-only additions look deleted
         // on the next upload. Fold cloud fields into each still-present row.
-        currentRows = PMS.utils.deepClone(currentRows);
-        var mergeError = null;
+        var currentRows = PMS.utils.deepClone(PMS.store.data[cname] || []), mergeError = null;
         merged.forEach(function (remote) {
           var original = localRows.find(function (row) { return row.id === remote.id; });
           var index = currentRows.findIndex(function (row) { return row.id === remote.id; });
@@ -1429,24 +1995,48 @@
 
   /* ---------------- pull (cloud -> local) ---------------- */
   // mode: undefined (only when remote is newer) | "replace" | "merge"
+  function workspaceCacheKey(idn) {
+    return PMS.storageKey("zms:confirmed-workspace:" + config().projectId + ":" + idn.cloudUid);
+  }
+
+  function confirmedBaseline(idn, read) {
+    if (!conserveCloudReads() || idn.role !== "admin") return Promise.resolve(null);
+    var baseline;
+    try { baseline = JSON.parse(window.sessionStorage.getItem(workspaceCacheKey(idn))); }
+    catch (e) { return Promise.resolve(null); }
+    if (!baseline || baseline.version !== PMS.schema.VERSION || !baseline.revision ||
+        Date.now() - baseline.checkedAt >= RECONCILE_INTERVAL) return Promise.resolve(null);
+    return read(cloudUserRef(idn.cloudUid)).then(function (profile) {
+      var user = profile.exists && profile.data();
+      if (!user || user.role !== "admin" || ("active" in user && user.active !== true)) throw new Error("workspace-access-changed");
+      return baseline;
+    });
+  }
+
   function pull(mode) {
+    var versionAtStart = confirmedWriteVersion;
+    var requireServer = mode === "confirmed";
+    var accessAtStart = identity();
+    var accountAtStart = accessAtStart.cloudUid;
+    var cachedBaseline = null;
+    function read(ref) { return requireServer ? ref.get({ source: "server" }) : ref.get(); }
     var omitted = {}, pulledJournal = null, fullPull = false;
     if (!enabled || quotaBlocked()) return Promise.resolve(false);
     PMS.bus.emit("cloud:inflight", { busy: true, op: "pull" });
     return waitForSignedIn().then(function (ok) {
       if (!ok) return null;
-      return ensureReady().then(function () { return stateRef().get(); });
+      return ensureReady().then(function () { return read(stateRef()); });
     }).then(function (snap) {
       if (!snap) return null;
       recentState = snap; recentStateAt = Date.now();
-      if (!snap.exists) return null;
-      var state = snap.data();
+      if (!snap.exists && !requireServer) return null;
+      var state = snap.exists ? snap.data() : {};
       var remoteUpdated = state.updatedAt;
       pulledJournal = state.syncJournal && state.syncJournal.clock === remoteUpdated ? state.syncJournal.revision : null;
       var localData = PMS.store.data;
       var localUpdated = localData.meta && localData.meta.updatedAt;
       var localEmpty = USER_COLS.every(function (c) { return !Array.isArray(localData[c]) || localData[c].length === 0; });
-      if (mode !== "replace" && mode !== "merge") {
+      if (!requireServer && mode !== "replace" && mode !== "merge") {
         // automatic pull: apply when the remote is newer, or whenever this
         // device has no real content yet (fresh browser) so it adopts the
         // shared dataset regardless of clocks. An empty local store must never
@@ -1455,13 +2045,23 @@
         if (!localEmpty && localUpdated && remoteUpdated === localUpdated
           && (!pulledJournal || pulledJournal === journalRevision) && !lastPullError && !Object.keys(unavailableCollections).length) return null;
       }
-      var delta = mode !== "merge" && mode !== "replace" && identity().role !== "member"
+      var delta = !requireServer && mode !== "merge" && mode !== "replace" && identity().role !== "member"
         && !lastPullError && !Object.keys(unavailableCollections).length ? deltaChanges(state) : null;
-      var incremental = delta ? readDelta(delta, remoteUpdated) : Promise.resolve(null);
+      if (conserveCloudReads()) omitted.activities = true;
+      var incremental = requireServer && pulledJournal
+        ? confirmedBaseline(accessAtStart, read).then(function (baseline) {
+          if (!baseline) return null;
+          var changes = deltaChanges(state, baseline.revision);
+          if (!changes) return null;
+          cachedBaseline = baseline;
+          return readDelta(changes, remoteUpdated, baseline.data, read);
+        })
+        : delta ? readDelta(delta, remoteUpdated, null, read) : Promise.resolve(null);
       return incremental.then(function (partial) {
         if (partial) return partial;
         fullPull = true;
         return Promise.all(COLLECTIONS.map(function (cname) {
+        if (omitted[cname]) return Promise.resolve([]);
         if (cname === "subtasks" && identity().role === "member") return Promise.resolve([]);
         if (isRecordCol(cname)) {
           // per-record collection: read every doc. A legacy whole-doc
@@ -1472,10 +2072,10 @@
           var queries;
           if (idn.role === "member" && (cname === "tasks" || cname === "meetings")) {
             var field = cname === "tasks" ? "assignees" : "attendees";
-            queries = idn.personId ? [recordCol(cname).where(field, "array-contains", idn.personId).get(),
-              recordCol(cname).where("createdByPersonId", "==", idn.personId).get()] : [];
-            if (idn.cloudUid) queries.push(recordCol(cname).where("createdByCloudUid", "==", idn.cloudUid).get());
-          } else queries = [cname === "subtasks" ? optionalSubtasksRead(function () { return recordCol(cname).get(); }) : recordCol(cname).get()];
+            queries = idn.personId ? [read(recordCol(cname).where(field, "array-contains", idn.personId)),
+              read(recordCol(cname).where("createdByPersonId", "==", idn.personId))] : [];
+            if (idn.cloudUid) queries.push(read(recordCol(cname).where("createdByCloudUid", "==", idn.cloudUid)));
+          } else queries = [cname === "subtasks" ? optionalSubtasksRead(function () { return read(recordCol(cname)); }) : read(recordCol(cname))];
           return Promise.all(queries).then(function (snapshots) {
             if (cname === "subtasks" && snapshots[0] === null) { omitted.subtasks = true; return null; }
             var seen = {};
@@ -1501,7 +2101,7 @@
             return items.concat(legacyItems.filter(function (item) { return !modernIds[item.id]; }));
           });
         }
-        return colRef(cname).get().then(function (s) {
+        return read(colRef(cname)).then(function (s) {
           return (s.exists && s.data() && Array.isArray(s.data().items)) ? s.data().items : [];
         });
       })).then(function (snaps) {
@@ -1519,9 +2119,15 @@
         var tasks = obj.tasks || [];
         if (!tasks.length) return obj;
         return optionalSubtasksRead(function () {
-          return Promise.all(tasks.map(function (task) {
-            return recordCol("subtasks").where("taskId", "==", task.id).get();
+          var ids = Array.from(new Set(tasks.map(function (task) { return task.id; }).filter(Boolean)));
+          if (!conserveCloudReads()) return Promise.all(ids.map(function (id) {
+            return read(recordCol("subtasks").where("taskId", "==", id));
           }));
+          var queries = [];
+          for (var index = 0; index < ids.length; index += 8) {
+            queries.push(read(recordCol("subtasks").where("taskId", "in", ids.slice(index, index + 8))));
+          }
+          return Promise.all(queries);
         }).then(function (snapshots) {
           if (snapshots === null) omitted.subtasks = true;
           else snapshots.forEach(function (qs) { qs.forEach(function (doc) { obj.subtasks.push(doc.data()); }); });
@@ -1530,7 +2136,16 @@
       });
       });
     }).then(function (obj) {
-      if (!obj) return false;
+      if (!obj || !requireServer || !pulledJournal || !conserveCloudReads()) return obj;
+      return read(stateRef()).then(function (verified) {
+        var state = verified.exists && verified.data();
+        if (!state || state.syncJournal?.revision !== pulledJournal || state.updatedAt !== obj.meta.updatedAt) {
+          throw new Error("workspace-changed-during-read");
+        }
+        return obj;
+      });
+    }).then(function (obj) {
+      if (!obj || versionAtStart !== confirmedWriteVersion || (requireServer && accountAtStart !== identity().cloudUid)) return false;
       // Capture the RAW remote rows (before merging) so the per-record mirror
       // reflects what the CLOUD holds. Local edits kept by a merge must still
       // look "ahead" on the next push; a mirror built from the merged dataset
@@ -1540,15 +2155,15 @@
       // copy). Automatic / merge pulls UNION by id, so a slow device whose
       // pushes failed (e.g. editing before cloud rules were ready) keeps its
       // local additions instead of silently losing them to a newer clock.
-      if (mode !== "replace") obj = mergeWithLocal(obj, omitted);
-      if (omitted.subtasks) {
+      if (mode !== "replace" && !requireServer) obj = mergeWithLocal(obj, omitted);
+      if (omitted.subtasks && !requireServer) {
         var allowedTasks = (obj.tasks || []).map(function (task) { return task.id; });
         obj.subtasks = PMS.utils.deepClone((PMS.store.data.subtasks || []).filter(function (subtask) {
           return identity().role !== "member" || allowedTasks.indexOf(subtask.taskId) !== -1;
         }));
       }
       // accounts + per-device preferences never come from the cloud
-      obj.accountEvents = PMS.utils.deepClone((PMS.store.data && PMS.store.data.accountEvents) || []);
+      obj.accountEvents = requireServer ? [] : PMS.utils.deepClone((PMS.store.data && PMS.store.data.accountEvents) || []);
       obj.users = PMS.utils.deepClone((PMS.store.data && PMS.store.data.users) || []);
       obj.settings = PMS.utils.deepClone((PMS.store.data && PMS.store.data.settings) || PMS.schema.defaultData().settings);
       applying = true;
@@ -1574,6 +2189,13 @@
       applying = false;
       lastPulled = Date.now();
       if (fullPull) lastReconciled = lastPulled;
+      if (requireServer && conserveCloudReads() && pulledJournal && accessAtStart.role === "admin" && !omitted.subtasks) {
+        try {
+          window.sessionStorage.setItem(workspaceCacheKey(accessAtStart), JSON.stringify({
+            version: PMS.schema.VERSION, revision: pulledJournal, checkedAt: fullPull ? lastPulled : cachedBaseline.checkedAt, data: rawRemote
+          }));
+        } catch (e) { /* Workspace reload still works when storage is unavailable or full. */ }
+      }
       journalRevision = pulledJournal;
       lastPullError = null;
       if (!hasPendingLocalChanges(PMS.store.data)) lastPushError = null;
@@ -1610,7 +2232,7 @@
     COLLECTIONS.forEach(function (cname) {
       if (omitted[cname]) return;
       var incoming = remoteObj[cname] || [];
-      var existing = referenceRows(cname, merged[cname] || []);
+      var existing = merged[cname] || [];
       // Per-record collections carry a mirror of every id this device has
       // actually published, so "not in the mirror" means "the cloud has never
       // seen this record". Such a record must never be judged by the
@@ -1710,9 +2332,18 @@
 
   function tick() {
     if (!enabled || applying || polling || document.hidden || quotaBlocked()) return;
+    if (PMS.network && PMS.network.isOnline && !PMS.network.isOnline()) return;
     if (!PMS.store.initialized) return;
     var t = Date.now();
-    if (t - lastPulled < COOLDOWN) return;
+    var minimum = conserveCloudReads() ? 2 * 60000 : COOLDOWN;
+    if (t - lastPulled < minimum) return;
+    if (conserveCloudReads()) {
+      try {
+        var key = quotaKey() + "-poll-" + identity().cloudUid;
+        if (t - Number(window.localStorage.getItem(key) || 0) < 60000) return;
+        window.localStorage.setItem(key, String(t));
+      } catch (e) {}
+    }
     lastPulled = t;
     polling = true;
     return pull(t - lastReconciled >= RECONCILE_INTERVAL ? "merge" : undefined).then(function (changed) {
@@ -1725,12 +2356,12 @@
 
   function startPoller() {
     if (timer) clearInterval(timer);
-    timer = setInterval(tick, INTERVAL);
+    timer = setInterval(tick, conserveCloudReads() ? 5 * INTERVAL : INTERVAL);
     onFocus = tick;
     onVisibility = function () { if (!document.hidden) tick(); };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
-    unsubSaved = PMS.bus.on("save:done", function () { setTimeout(tick, 1500); });
+    if (!conserveCloudReads()) unsubSaved = PMS.bus.on("save:done", function () { setTimeout(tick, 1500); });
   }
 
   function attachAutosave() {
@@ -1792,7 +2423,7 @@
     return COLLECTIONS.some(function (cname) {
       if (unavailableCollections[cname]) return false;
       if (WHOLE_COLS.indexOf(cname) !== -1 && (!hasContent || identity().role === "member")) return false;
-      var mirror = mirrorFor(cname), rows = referenceRows(cname, local[cname] || []);
+      var mirror = mirrorFor(cname), rows = local[cname] || [];
       if (APPEND_COLS.indexOf(cname) === -1 && Object.keys(mirror).some(function (id) {
         if (RECORD_COLS.indexOf(cname) !== -1 && !canDeleteMirroredRecord(mirror[id], idn)) return false;
         return !rows.some(function (record) { return record.id === id; });
@@ -1878,6 +2509,25 @@
 
   // Called after login on every load: resurrects the saved connection and
   // pulls any newer remote data without blocking the UI.
+  function loadConfirmedWorkspace() {
+    if (PAGE_ID === null) PAGE_ID = PMS.ids.uuid();
+    var uid = identity().cloudUid;
+    if (!uid || quotaBlocked()) return Promise.resolve(false);
+    return waitForSignedIn().then(function (signedIn) {
+      if (!signedIn) return false;
+      return authx().then(function (auth) {
+        if (!auth.currentUser || auth.currentUser.uid !== uid || identity().cloudUid !== uid) return false;
+        enabled = true;
+        return pull("confirmed").then(function (loaded) {
+          if (!loaded) return false;
+          if (!unsubChanged) attachAutosave();
+          if (!timer) startPoller();
+          return true;
+        });
+      });
+    }).catch(function () { return false; });
+  }
+
   function boot() {
     if (!isConfigured()) return Promise.resolve(false);
     if (PAGE_ID === null) PAGE_ID = PMS.ids.uuid();
@@ -1984,6 +2634,10 @@
 
   PMS.cloudsync = {
     conflicts: listConflicts,
+    requiresCloudConfirmation: requiresCloudConfirmation,
+    saveTaskStatus: saveTaskStatus,
+    saveTaskMutation: saveTaskMutation,
+    loadConfirmedWorkspace: loadConfirmedWorkspace,
     resolveConflict: resolveConflict,
     enable: enable,
     disable: disable,
@@ -1992,6 +2646,9 @@
     dataReplaced: dataReplaced,
     pull: pull,
     accountEvents: accountEvents,
+    activityPage: activityPage,
+    clearCloudActivity: clearCloudActivity,
+    usesPagedActivity: conserveCloudReads,
     saveBackup: saveBackup,
     listBackups: listBackups,
     loadBackup: loadBackup,
@@ -2005,6 +2662,10 @@
     isConfigured: isConfigured,
     isEnabled: isEnabled,
     auth: authx,
+    inboxAccess: inboxAccess,
+    enableInboxPush: enableInboxPush,
+    disableInboxPush: disableInboxPush,
+    inboxPushRegistered: inboxPushRegistered,
     hasCloudAdmin: hasCloudAdmin,
     canWriteShared: canWriteShared,
     signUpWithPassword: signUpWithPassword,
@@ -2026,6 +2687,7 @@
   // (window.__ZMS_TEST__ is set by tests/, never by a real browser) so
   // window.PMS.cloudsync carries no internal bridge/test surface in the app.
   if (typeof window !== "undefined" && window.__ZMS_TEST__) {
+    PMS.cloudsync._pushRegistrationTokenForTest = pushRegistrationToken;
     PMS.cloudsync._mergeForTest = mergeWithLocal;
     PMS.cloudsync._resolveSignupRoleForTest = resolveSignupRole;
     PMS.cloudsync._getMirrorForTest = mirrorFor;

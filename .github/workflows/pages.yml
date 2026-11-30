@@ -1,0 +1,39 @@
+name: Deploy ZMS to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: zms-github-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/configure-pages@v5
+      - run: node scripts/version-assets.js --check
+      - run: node scripts/build-pages.js --github
+        env:
+          ZMS_ENABLE_MAINTENANCE: ${{ vars.ZMS_ENABLE_MAINTENANCE }}
+          ZMS_ENABLE_NOTIFICATIONS: ${{ vars.ZMS_ENABLE_NOTIFICATIONS }}
+          ZMS_WEB_PUSH_KEY: ${{ vars.ZMS_WEB_PUSH_KEY }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - uses: actions/deploy-pages@v4
+        id: deploy

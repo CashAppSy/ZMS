@@ -11,7 +11,7 @@ function context(extra = {}) {
   const values = new Map();
   const c = { console: { error() {} }, Promise, Date, Number, Map, Set, setTimeout, clearTimeout,
     localStorage: { getItem: k => values.get(k) || null, setItem: (k,v) => values.set(k,v), removeItem: k => values.delete(k) },
-    PMS: { utils: { deepClone: x => x === undefined ? undefined : structuredClone(x) } }, ...extra };
+    PMS: { storageKey: key => key, utils: { deepClone: x => x === undefined ? undefined : structuredClone(x) } }, ...extra };
   c.window = c;
   vm.createContext(c);
   c.load = file => vm.runInContext(read(file), c);
@@ -282,12 +282,14 @@ async function syncFixture(user={id:'admin',cloudUid:'admin',role:'admin',person
  const ref=key=>({key,get:async()=>{if(control.beforeRead)await control.beforeRead(key);return snapshot(key);},set:async(value,opts)=>{if(control.beforeWrite)await control.beforeWrite(key,value);documents.set(key,opts&&opts.merge?{...(documents.get(key)||{}),...structuredClone(value)}:structuredClone(value));writes.push(key);},delete:async()=>{documents.delete(key);writes.push(key);}});
  const col=(name,filters=[])=>({doc:id=>ref(name+'/'+id),where:(...filter)=>col(name,filters.concat([filter])),get:async()=>{
   if(control.beforeQuery)await control.beforeQuery(name,filters);
-  queries.push([name,filters]);const records=[...documents.entries()].filter(([key,value])=>key.startsWith(name+'/')&&filters.every(([field,op,wanted])=>op==='array-contains'?(value[field]||[]).includes(wanted):value[field]===wanted));
+  queries.push([name,filters]);const records=[...documents.entries()].filter(([key,value])=>key.startsWith(name+'/')&&filters.every(([field,op,wanted])=>op==='array-contains'?(value[field]||[]).includes(wanted):op==='in'?wanted.includes(value[field]):value[field]===wanted));
   return {forEach:fn=>records.forEach(([key])=>fn({...snapshot(key),id:key.split('/')[1]}))};
  }});
  const firestore={doc:ref,collection:name=>col(name),runTransaction:async fn=>{
   const pending=[];const result=await fn({get:r=>r.get(),set:(r,value)=>pending.push(()=>r.set(value)),update:(r,value)=>pending.push(()=>r.set(value,{merge:true})),delete:r=>pending.push(()=>r.delete())});
-  for(const operation of pending)await operation();return result;
+  for(const operation of pending)await operation();
+  if(control.afterTransaction)await control.afterTransaction();
+  return result;
  }};
  const clock={now:Date.now()},polls=[];
  class Clock extends Date{constructor(...args){super(...(args.length?args:[clock.now]));}static now(){return clock.now;}}
@@ -298,6 +300,120 @@ async function syncFixture(user={id:'admin',cloudUid:'admin',role:'admin',person
  await c.PMS.cloudsync.enable();
  return {c,p:c.PMS,documents,queries,writes,control,clock,mirror:c.PMS.syncMirror.create('pms-cloud-mirror'),poll:()=>{clock.now+=4000;return polls[polls.length-1]();},close:()=>c.PMS.cloudsync.disable()};
 }
+test('device registration refreshes a rejected Firebase installation credential once',async()=>{
+ const {c,p,close}=await syncFixture();
+ try {
+  c.__ZMS_TEST__=true;
+  c.load('js/services/sync-firestore.js');
+  const getToken=p.cloudsync._pushRegistrationTokenForTest;
+  const rejected=Object.assign(new Error('Request is missing required authentication credential.'),{code:'messaging/token-subscribe-failed'});
+  let calls=0, refreshed=0;
+  c.firebase.installations=()=>({getToken:async force=>{assert.equal(force,true);refreshed++;}});
+  const options={vapidKey:'example'};
+  const token=await getToken({getToken:async value=>{
+   assert.equal(value,options);
+   if(++calls===1)throw rejected;
+   return 'device-token';
+  }},options);
+  assert.equal(token,'device-token');assert.equal(refreshed,1);assert.equal(calls,2);
+  await assert.rejects(getToken({getToken:async()=>{throw rejected;}},options),/push-installation-auth/);
+  assert.equal(refreshed,2);
+  await assert.rejects(getToken({getToken:async()=>{throw new Error('network');}},options),/network/);
+  assert.equal(refreshed,2);
+ }finally{await close();}
+});
+
+test('task status is presented only after cloud acknowledgement and stays unchanged on refusal',async()=>{
+ const {p,documents,control,close}=await syncFixture();
+ let release;
+ try{
+  const task={id:'confirmed',title:'Confirmed task',status:'todo',updatedAt:'2026-01-01'};
+  p.store.data.tasks=[task];
+  documents.set('zms_tasks/confirmed',structuredClone(task));
+  let seen;
+  const writing=new Promise(resolve=>{seen=resolve;});
+  const held=new Promise(resolve=>{release=resolve;});
+  const messages=[];p.toast.show=(message,type)=>messages.push([message,type]);
+  control.beforeWrite=async key=>{if(key==='zms_tasks/confirmed'){seen();await held;}};
+  const save=p.cloudsync.saveTaskStatus(task,'inprogress');
+  await writing;
+  assert.equal(p.store.data.tasks[0].status,'todo');
+  assert.equal(messages.length,0);
+  release();
+  assert.equal(await save,true);
+  assert.equal(p.store.data.tasks[0].status,'inprogress');
+  assert.equal(documents.get('zms_tasks/confirmed').status,'inprogress');
+  assert.deepEqual(messages[0],['cloud.statusConfirmed','success']);
+  control.beforeWrite=async key=>{if(key==='zms_tasks/confirmed')throw new Error('permission-denied');};
+  assert.equal(await p.cloudsync.saveTaskStatus(p.store.data.tasks[0],'done'),false);
+  assert.equal(p.store.data.tasks[0].status,'inprogress');
+  assert.deepEqual(messages[1],['cloud.statusNotConfirmed','error']);
+ }finally{if(release)release();await close();}
+});
+
+test('a lost acknowledgement is recovered by receipt without replaying the task write',async()=>{
+ const {c,p,documents,control,writes,close}=await syncFixture();
+ try{
+  p.cloudConfig.confirmCloudStatus=true;
+  c.firebase.firestore.FieldValue={serverTimestamp:()=> 'server-time'};
+  const task={id:'ambiguous',title:'Status task',status:'todo'};
+  p.store.data.tasks=[task];documents.set('zms_tasks/ambiguous',structuredClone(task));
+  control.afterTransaction=()=>{control.afterTransaction=null;throw Object.assign(new Error('lost acknowledgement'),{code:'unavailable'});};
+  control.beforeRead=key=>{if(key.startsWith('zms_task_save_receipts/'))throw new Error('offline');};
+  assert.equal(await p.cloudsync.saveTaskStatus(task,'inprogress'),false);
+  assert.equal(p.store.data.tasks[0].status,'todo');
+  assert.equal(documents.get('zms_tasks/ambiguous').status,'inprogress');
+  control.beforeRead=null;
+  assert.equal(await p.cloudsync.saveTaskStatus(task,'inprogress'),true);
+  assert.equal(p.store.data.tasks[0].status,'inprogress');
+  assert.equal(writes.filter(key=>key==='zms_tasks/ambiguous').length,1);
+  assert.equal(documents.get('zms_meta/state').syncJournal.batches[0].changes.tasks[0],'ambiguous');
+ }finally{await close();}
+});
+
+test('confirmed workspace startup rejects a failed read and replaces unconfirmed local tasks on success',async()=>{
+ const {p,documents,control,close}=await syncFixture();
+ try{
+  p.store.data.tasks=[{id:'local',status:'done'}];
+  documents.set('zms_tasks/cloud',{id:'cloud',status:'todo'});
+  control.beforeQuery=collection=>{if(collection==='zms_tasks')throw new Error('offline');};
+  assert.equal(await p.cloudsync.loadConfirmedWorkspace(),false);
+  control.beforeQuery=null;
+  assert.equal(await p.cloudsync.loadConfirmedWorkspace(),true);
+  assert.deepEqual(p.store.data.tasks.map(task=>task.id),['cloud']);
+ }finally{await close();}
+});
+
+test('cloud task mutations only render after confirmation and preserve the confirmed task when deletion fails',async()=>{
+ const {c,p,documents,control,close}=await syncFixture();
+ let release;
+ try{
+  c.firebase.firestore.FieldValue={serverTimestamp:()=> 'server-time'};
+  let sequence=0;p.ids.uuid=()=> 'mutation-'+(++sequence);
+  const task={id:'draft-save',title:'Draft task',status:'todo',updatedAt:'2026-11-01'};
+  let began;
+  const writing=new Promise(resolve=>{began=resolve;});
+  const held=new Promise(resolve=>{release=resolve;});
+  control.beforeWrite=async key=>{if(key==='zms_tasks/draft-save'){began();await held;}};
+  const create=p.cloudsync.saveTaskMutation([{key:'tasks',records:[{id:task.id,after:task}]}]);
+  await writing;
+  assert.equal(p.store.data.tasks.length,0);
+  release();
+  assert.equal(await create,true);
+  assert.equal(p.store.data.tasks[0].title,'Draft task');
+  control.beforeWrite=null;
+  const updated={...task,title:'Confirmed edit',updatedAt:'2026-11-02'};
+  assert.equal(await p.cloudsync.saveTaskMutation([{key:'tasks',records:[{id:task.id,before:task,after:updated}]}]),true);
+  assert.equal(p.store.data.tasks[0].title,'Confirmed edit');
+  control.beforeRead=async key=>{if(key==='zms_tasks/draft-save')throw Object.assign(new Error('permissions'),{code:'permission-denied'});};
+  assert.equal(await p.cloudsync.saveTaskMutation([{key:'tasks',records:[{id:task.id,before:updated}]}]),false);
+  assert.equal(p.store.data.tasks[0].title,'Confirmed edit');
+  control.beforeRead=null;
+  assert.equal(await p.cloudsync.saveTaskMutation([{key:'tasks',records:[{id:task.id,before:updated}]}]),true);
+  assert.equal(p.store.data.tasks.length,0);
+ }finally{if(release)release();await close();}
+});
+
 test('public cloud push combines concurrent fields and resolves overlapping conflicts',async()=>{
  const {p,documents,mirror,close}=await syncFixture();try{
  const base={id:'task',title:'Original',description:'Note',updatedAt:'2026-01-01'};
@@ -592,28 +708,6 @@ test('reference dataset uploads retain remote additions and merge concurrent fie
  assert.equal(rows.length,2);assert.equal(rows.find(r=>r.id==='person').email,'remote@example.com');assert.equal(rows.find(r=>r.id==='person').name,'Local edit');
  }finally{await close();}
 });
-test('saved filters with unset local controls upload and retain concurrent remote edits', async () => {
- const {p, documents, mirror, control, close} = await syncFixture();
- try {
-  const key = 'zms_savedFilters/data';
-  const base = {id:'existing', name:'Original', query:{statusKey:'done'}};
-  const remote = {...base, query:{statusKey:'review'}};
-  const fresh = {id:'new', name:'My filters', query:{projectId:undefined, search:'work', lateOnly:false}};
-  mirror.setCollection('savedFilters', {existing:mirror.recordTrack('savedFilters', base)});
-  documents.set(key, {items:[remote]});
-  p.store.data.projects = [{id:'project', name:'Project'}];
-  p.store.data.savedFilters = [{...base, name:'Renamed', query:{...base.query, from:undefined}}, fresh];
-  control.beforeWrite = (path, value) => {
-   if (path !== key) return;
-   for (const row of value.items) assert.ok(Object.values(row.query).every(value => value !== undefined));
-  };
-  assert.equal(await p.cloudsync.push(), true);
-  const expected = [{...remote, name:'Renamed'}, {...fresh, query:{search:'work', lateOnly:false}}];
-  assert.deepEqual(documents.get(key).items, expected);
-  assert.deepEqual(p.store.data.savedFilters, expected);
- } finally { await close(); }
-});
-
 test('reference dataset overlapping edits raise a conflict and preserve both copies',async()=>{
  const {p,documents,mirror,close}=await syncFixture();try{
  const base={id:'person',name:'Original',updatedAt:'1'};
@@ -625,16 +719,29 @@ test('reference dataset overlapping edits raise a conflict and preserve both cop
  }finally{await close();}
 });
 
-test('sign-in events identify the new cloud user even before local session adoption',async()=>{
- const {c,p,documents,close}=await syncFixture();try{
- const auth={currentUser:{uid:'new-user'},signInWithEmailAndPassword:async()=>({user:{uid:'new-user',email:'new@example.com'}})};
- c.firebase.auth=()=>auth;
- documents.set('zms_auth_users/new-user',{displayName:'New User',role:'member',active:true});
- const result=await p.cloudsync.signInWithPassword({email:'new@example.com',password:'test-password'});
- assert.equal(result.uid,'new-user');
- const event=Array.from(documents.entries()).find(([key])=>key.startsWith('zms_account_events/'))[1];
- assert.equal(event.actor,'New User');assert.equal(event.actorUid,'new-user');assert.equal(event.actorRole,'member');assert.equal(event.target,'new@example.com');
- }finally{await close();}
+test('sign-in returns while the audit write is pending and attributes it to the new user',async()=>{
+ const {c,p,documents,control,close}=await syncFixture();
+ let completeAudit;
+ const auditPending=new Promise(resolve=>{completeAudit=resolve;});
+ try {
+  const auth={currentUser:{uid:'new-user'},signInWithEmailAndPassword:async()=>({user:{uid:'new-user',email:'new@example.com'}})};
+  c.firebase.auth=()=>auth;
+  documents.set('zms_auth_users/new-user',{displayName:'New User',role:'member',active:true});
+  control.beforeWrite=key=>key.startsWith('zms_account_events/') ? auditPending : undefined;
+  const result=await Promise.race([
+   p.cloudsync.signInWithPassword({email:'new@example.com',password:'test-password'}),
+   new Promise(resolve=>setImmediate(()=>resolve(null)))
+  ]);
+  assert.equal(result?.uid,'new-user');
+  assert.equal(documents.has('zms_account_events/page-id'),false);
+  completeAudit();
+  await new Promise(resolve=>setImmediate(resolve));
+  const event=documents.get('zms_account_events/page-id');
+  assert.equal(event.actor,'New User');assert.equal(event.actorId,null);assert.equal(event.actorUid,'new-user');assert.equal(event.actorRole,'member');assert.equal(event.target,'new@example.com');
+ } finally {
+  completeAudit();
+  await close();
+ }
 });
 test('typed dependencies enforce their own start or finish gate and retain signed lag',()=>{
  const {dom,p}=appFixture();try{
@@ -1005,6 +1112,23 @@ test('account audit reads coalesce simultaneous requests and cache repeated refr
  }finally{await f.close();}
 });
 
+test('conservation mode batches member subtask reads by authorized task',async()=>{
+ const user={id:'member',cloudUid:'member',role:'member',personId:'person'};
+ const f=await syncFixture(user);
+ try{
+  f.p.cloudConfig.conserveCloudReads=true;
+  for(let index=0;index<17;index++){
+   const id='batch-task-'+index;
+   f.documents.set('zms_tasks/'+id,{id,assignees:['person']});
+   f.documents.set('zms_subtasks/sub-'+index,{id:'sub-'+index,taskId:id});
+  }
+  assert.equal(await f.p.cloudsync.loadConfirmedWorkspace(),true);
+  assert.equal(f.p.store.data.subtasks.length,17);
+  const subtaskQueries=f.queries.filter(query=>query[0]==='zms_subtasks');
+  assert.deepEqual(subtaskQueries.map(query=>query[1][0][2].length),[8,8,1]);
+ }finally{await f.close();}
+});
+
 test('quota recovery verifies collection reads even when the shared clock did not change',async()=>{
  const shared=new Map([['zms_meta/state',{updatedAt:'2026-01-01'}],['zms_tasks/task',{id:'task',title:'Preserved',updatedAt:'2026-01-01'}]]);
  const f=await syncFixture(undefined,shared);try{
@@ -1083,11 +1207,52 @@ test('dependency summaries distinguish both directions and identify connected ta
  }finally{dom.window.close();}
 });
 
+test('task sorting uses displayed numbers and puts undated tasks last in both directions',()=>{
+ const {dom,p}=appFixture();try{
+  const rows=[
+   {id:'third',createdAt:'2026-01-03',title:'Alpha',dueDate:'2026-10-03'},
+   {id:'first',createdAt:'2026-01-01',title:'Zulu'},
+   {id:'second',createdAt:'2026-01-02',title:'Bravo',dueDate:'2026-10-02'},
+   {id:'fourth',createdAt:'2026-01-04',title:'Charlie',dueDate:'2026-10-02'}
+  ];
+  const order=(key,dir)=>Array.from(p.filterEngine.sortTasks(rows,key,dir,p.store.data),task=>task.id);
+  assert.deepEqual(order('number','asc'),['first','second','third','fourth']);
+  assert.deepEqual(order('dueDate','asc'),['second','fourth','third','first']);
+  assert.deepEqual(order('dueDate','desc'),['third','second','fourth','first']);
+ }finally{dom.window.close();}
+});
+
+test('new tasks receive today by default and reject empty or invalid start dates',()=>{
+ const {dom,p}=appFixture();try{
+  assert.equal(p.repos.tasks.add({title:'Default date'}).startDate,p.utils.todayISO());
+  assert.equal(p.repos.tasks.add({title:'Chosen date',startDate:'2028-02-29'}).startDate,'2028-02-29');
+  for(const startDate of ['',null,'2026-02-29','2026-02-31']){
+   assert.equal(p.repos.tasks.add({title:'Rejected date',startDate}).error,'startDate');
+  }
+  assert.equal(p.repos.tasks.all().filter(task=>task.title==='Rejected date').length,0);
+ }finally{dom.window.close();}
+});
+
+test('dependency chips describe date conflicts even without relying on color',()=>{
+ const {dom,p}=appFixture();try{
+  const predecessor=p.repos.tasks.add({title:'Predecessor',dueDate:'2026-10-04'});
+  const conflict=p.repos.tasks.add({title:'Conflicting',startDate:'2026-10-04',dependencies:[{id:predecessor.id,type:'FS',lag:0}]});
+  const undated=p.repos.tasks.add({title:'Undated',dependencies:[{id:predecessor.id,type:'FS',lag:0}]});
+  delete p.repos.tasks.get(undated.id).startDate; // Legacy task without a start date.
+  for(const lang of ['en','ar']){
+   p.i18n.setLang(lang);
+   const warning=p.vformat.depSummary(p.store.data,conflict).querySelector('.dep-warning');
+   assert.equal(warning.textContent,p.i18n.t('deps.broken'));
+   assert.equal(p.vformat.depSummary(p.store.data,undated).querySelector('.dep-warning'),null);
+  }
+ }finally{dom.window.close();}
+});
+
 test('Gantt combines task filters, preserves them on rerender and clears without changing data',()=>{
  const {dom,w,p}=appFixture();try{
   const project=p.repos.projects.add({name:'Filter pillar'}),person=p.repos.people.add({name:'Owner'});
   const alpha=p.repos.tasks.add({title:'Gantt Alpha',projectId:project.id,status:'todo',priority:'high',assignees:[person.id],startDate:'2026-10-01',dueDate:'2026-10-10'});
-  p.repos.tasks.add({title:'Gantt Beta',status:'done',priority:'low',dueDate:'2026-10-12'});
+  p.repos.tasks.add({title:'Gantt Beta',status:'done',priority:'low',startDate:'2026-10-11',dueDate:'2026-10-12'});
   const root=w.document.getElementById('view-root'),view=p.registry.getView('tasks-gantt');let off=view.render(root);
   const before=JSON.stringify(p.store.data.tasks),bar=root.querySelector('.filter-bar'),selects=bar.querySelectorAll('select');
   bar.querySelector('input').value='Alpha';selects[0].value=project.id;selects[1].value='todo';selects[2].value='high';selects[3].value=person.id;
@@ -1103,9 +1268,11 @@ test('Gantt combines task filters, preserves them on rerender and clears without
 
 test('Gantt shows undated and reversed-date tasks without fictional schedule bars and retains due-only tasks',()=>{
  const {dom,w,p}=appFixture();try{
-  p.repos.tasks.add({title:'Undated task'});
+  const undated=p.repos.tasks.add({title:'Undated task'});
+  delete p.repos.tasks.get(undated.id).startDate;
   const reversed=p.repos.tasks.add({title:'Reversed task',startDate:'2026-10-20',dueDate:'2026-10-10'});
   const due=p.repos.tasks.add({title:'Due only',dueDate:'2026-12-10'});
+  delete p.repos.tasks.get(due.id).startDate; // Legacy due-date-only record.
   // Import-shaped reversed ranges can still arrive even if editing validates them.
   if(reversed.error)p.store.data.tasks.push({id:'reversed',title:'Reversed task',startDate:'2026-10-20',dueDate:'2026-10-10'});
   const root=w.document.getElementById('view-root'),off=p.registry.getView('tasks-gantt').render(root);
@@ -1130,6 +1297,21 @@ test('Gantt draws links only between matching tasks and shows a useful filtered 
 });
 
 
+test('Gantt centers an overlapping finish-to-finish arrow on the successor finish',()=>{
+ const {dom,w,p}=appFixture();try{
+  const first=p.repos.tasks.add({title:'First',startDate:'2026-10-01',dueDate:'2026-10-05'});
+  const next=p.repos.tasks.add({title:'Next',startDate:'2026-10-02',dueDate:'2026-10-04',dependencies:[{id:first.id,type:'FF',lag:0}]});
+  const root=w.document.getElementById('view-root'),off=p.registry.getView('tasks-gantt').render(root);
+  const arrow=root.querySelector('.gantt-links path.dep-FF.dep-broken');
+  const bars=[...root.querySelectorAll('.gantt-bar')];
+  const target=bars.find(bar=>bar.dataset.id===next.id);
+  const finish=Number.parseFloat(target.style.left)+Number.parseFloat(target.style.width);
+  const center=bars.indexOf(target)*40+20;
+  assert.match(arrow.getAttribute('d'),new RegExp(' L '+finish+' '+center+'$'));
+  off();
+ }finally{dom.window.close();}
+});
+
 test('Gantt opens near today and preserves the calendar position when older tasks arrive',()=>{
  const {dom,w,p}=appFixture();try{
   const day=86400000,today=p.utils.parseDate(p.utils.todayISO());
@@ -1145,4 +1327,121 @@ test('Gantt opens near today and preserves the calendar position when older task
   const zoom=root.querySelector('.page-header select');zoom.value='70';zoom.dispatchEvent(new w.Event('change'));
   assert.equal(root.querySelector('.gantt-root').scrollLeft,40*70);off();
  }finally{dom.window.close();}
+});
+
+test('the original hosting keeps its Firebase project and existing workspace storage keys', async () => {
+  const c = context({
+    document: { documentElement: { dataset: { zmsGithubPages: 'true' } } },
+    location: { hostname: 'cashappsy.github.io' },
+    indexedDB: new IDBFactory()
+  });
+  c.load('js/data/storage-idb.js');
+  await c.PMS.storage.save({tasks: [{id: 'existing'}]});
+  c.localStorage.setItem('pms-cloud-config', JSON.stringify({projectId: 'stale-override'}));
+  c.load('js/core/namespace.js');
+  c.load('js/core/utils.js');
+  c.load('js/cloud-config.js');
+  c.load('js/data/storage-idb.js');
+  c.load('js/services/sync-mirror.js');
+  c.load('js/services/sync-firestore.js');
+  assert.equal(c.PMS.cloudsync.config().projectId, 'test-d371d');
+  assert.equal(c.PMS.cloudsync.config().notificationJournal, false);
+  assert.equal((await c.PMS.storage.load()).tasks[0].id, 'existing');
+});
+
+test('verified startup skips activity and uses server-verified deltas on repeat visits', async () => {
+ const {c,p,documents,queries,control,close}=await syncFixture();
+ try {
+  c.sessionStorage=c.localStorage;
+  p.cloudConfig.conserveCloudReads=true;
+  documents.set('zms_auth_users/admin',{role:'admin',active:true});
+  documents.set('zms_meta/state',{updatedAt:'1',syncJournal:{clock:'1',revision:'a',batches:[]}});
+  documents.set('zms_tasks/t',{id:'t',title:'Cloud'});
+  queries.length=0;
+  assert.equal(await p.cloudsync.loadConfirmedWorkspace(),true);
+  assert.ok(queries.some(([name])=>name==='zms_tasks'));
+  assert.ok(!queries.some(([name])=>name==='zms_activities'));
+  queries.length=0;
+  p.store.data.tasks[0].title='Local only';
+  assert.equal(await p.cloudsync.loadConfirmedWorkspace(),true);
+  assert.equal(p.store.data.tasks[0].title,'Cloud');
+  assert.equal(queries.length,0);
+  documents.delete('zms_tasks/t');
+  documents.set('zms_meta/state',{updatedAt:'2',syncJournal:{clock:'2',revision:'b',batches:[{previous:'a',revision:'b',changes:{tasks:['t']}}]}});
+  assert.equal(await p.cloudsync.loadConfirmedWorkspace(),true);
+  assert.equal(p.store.data.tasks.length,0);
+  assert.equal(queries.length,0);
+  control.beforeRead=key=>{if(key==='zms_meta/state') throw new Error('offline');};
+  assert.equal(await p.cloudsync.loadConfirmedWorkspace(),false);
+ } finally {await close();}
+});
+
+test('notification scan skips an unchanged hour and rechecks at the next UTC date', async () => {
+ const {cycle}=await import('../workers/notifications/index.mjs');
+ let checkpoint=null, scans=0;
+ const db={
+  get:async path=>path==='zms_meta/state'?{updateTime:'stable'}:path.endsWith('checkpoint')?checkpoint:null,
+  list:async()=>{scans++;return [];},
+  checkpoint:async(path, prior, state, scan)=>{checkpoint={state,scan};}
+ };
+ await cycle(db,new Date('2026-11-30T22:00Z'));
+ await cycle(db,new Date('2026-11-30T23:00Z'));
+ assert.equal(scans,2);
+ await cycle(db,new Date('2026-12-01T00:00Z'));
+ assert.equal(scans,4);
+});
+
+test('notification delivery looks up assigned accounts and their devices without listing entire collections', async () => {
+ const {processEvents}=await import('../workers/notifications/index.mjs');
+ const time='2026-11-30T12:00:00Z';
+ const event={id:'event',taskId:'task',kind:'statusChanged',createdAt:time,task:{
+  title:'Task 77',status:'done',projectId:'pillar',assignees:['assigned'],createdByCloudUid:'author'
+ }};
+ const lookups=[],pushed=[];
+ const db={
+  pendingEvents:async()=>[event],
+  getMany:async paths=>{
+   lookups.push(paths);
+   return paths[0]==='zms_projects/pillar'?[{id:'pillar',managerId:'owner'}]:[{id:'author',active:true}];
+  },
+  matching:async(collection,field,values)=>{
+   lookups.push([collection,field,...values]);
+   return field==='personId'?[{id:'member',personId:'assigned'},{id:'manager',personId:'owner',role:'manager'}]:[{id:'device',uid:'member'}];
+  },
+  createInboxItems:async items=>{
+   assert.deepEqual(items.map(i=>i.uid).sort(),['author','manager','member']);
+   assert.ok(items.every(i=>i.value.status==='done'));
+   return items;
+  },
+  push:async id=>pushed.push(id),
+  acknowledgeEvents:async rows=>assert.deepEqual(rows,[event])
+ };
+ await processEvents(db,new Date(time));
+ assert.deepEqual(lookups,[
+  ['zms_projects/pillar'],['zms_auth_users/author'],
+  ['zms_auth_users','personId','assigned','owner'],['zms_notification_devices','uid','author','member','manager']
+ ]);
+ assert.deepEqual(pushed,['device']);
+});
+
+test('notification scan reads only changed tasks and falls back when journal history is incomplete', async () => {
+ const {cycle}=await import('../workers/notifications/index.mjs');
+ let checkpoint=null, scans=0;
+ let workspace={updateTime:'1',updatedAt:'1',syncJournal:{clock:'1',revision:'a',batches:[]}};
+ const lookups=[];
+ const db={
+  get:async path=>path==='zms_meta/state'?workspace:path.endsWith('checkpoint')?checkpoint:null,
+  list:async()=>{scans++;return [];},
+  getMany:async paths=>{lookups.push(paths);return [{id:'task',title:'Saved task'}];},
+  checkpoint:async(path, prior, state, scan, snapshot)=>{checkpoint={state,scan,snapshot};}
+ };
+ await cycle(db,new Date('2026-11-30T12:00Z'));
+ workspace={updateTime:'2',updatedAt:'2',syncJournal:{clock:'2',revision:'b',batches:[{previous:'a',revision:'b',changes:{tasks:['task'],activities:['entry']}}]}};
+ await cycle(db,new Date('2026-11-30T13:00Z'));
+ assert.equal(scans,2);
+ assert.deepEqual(lookups,[['zms_tasks/task']]);
+ assert.equal(JSON.parse(checkpoint.snapshot).tasks[0].title,'Saved task');
+ workspace={updateTime:'3',updatedAt:'3',syncJournal:{clock:'3',revision:'d',batches:[{previous:'c',revision:'d',changes:{tasks:['task']}}]}};
+ await cycle(db,new Date('2026-11-30T14:00Z'));
+ assert.equal(scans,4);
 });

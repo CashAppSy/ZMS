@@ -231,3 +231,4 @@ exports.adminSetActive = functions.https.onCall(async (data, context) => {
   await cloudUserRef(uid).set({ active }, { merge: true });
   return { ok: true };
 });
+Object.assign(exports, require("./notifications")(functions, admin, db));

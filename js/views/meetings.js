@@ -513,9 +513,10 @@
         var p = PMS.repos.projects.get(x.projectId);
         var row = h("div.link-result", {
           on: { click: function () {
-            PMS.repos.tasks.update(x.id, { meetingId: m.id });
-            PMS.toast.show(t("meetings.taskLinked"), "success");
-            close();
+            PMS.modal.afterSave(PMS.repos.tasks.update(x.id, { meetingId: m.id }), function () {
+              PMS.toast.show(t("meetings.taskLinked"), "success");
+              close();
+            });
           } }
         });
         row.appendChild(h("span.u-ellipsis", { text: x.title }));
@@ -555,10 +556,12 @@
         {
           label: t("common.delete"), class: "btn-danger",
           onClick: function () {
-            PMS.repos.meetings.remove(m.id);
-            detailOpen = false;
-            PMS.modal.close();
-            PMS.toast.show(t("common.delete") + " ✓", "success");
+            var removal = PMS.repos.meetings.remove(m.id);
+            PMS.modal.afterSave(removal, function () {
+              detailOpen = false;
+              PMS.modal.close();
+              if (typeof removal.then !== "function") PMS.toast.show(t("common.delete") + " ✓", "success");
+            });
           }
         }
       ]

@@ -1,15 +1,15 @@
 /* ==========================================================================
    PMS.storage - IndexedDB persistence layer (fallback: localStorage for
    browsers that block IndexedDB on file:// such as Firefox private mode).
-   Single object store "app" with one record keyed "pms-data".
+   Single object store "app" with one workspace record.
    ========================================================================== */
 (function (PMS) {
   "use strict";
 
-  var DB_NAME = "pms-db";
+  var DB_NAME = PMS.storageKey("pms-db");
   var DB_VERSION = 1;
   var STORE = "app";
-  var KEY = "pms-data";
+  var KEY = PMS.storageKey("pms-data");
 
   var db = null;
 
@@ -130,11 +130,11 @@
     });
   }
 
-  // Sets "pms-backups" to empty when localStorage is full, so the primary data
+  // Sets PMS.storageKey("pms-backups") to empty when localStorage is full, so the primary data
   // record can always be persisted. Backups are a convenience, data is not.
   function pruneLocalBackupsForSpace() {
     try {
-      window.localStorage.setItem("pms-backups", "[]");
+      window.localStorage.setItem(PMS.storageKey("pms-backups"), "[]");
     } catch (e) { /* noop */ }
   }
 
