@@ -37,3 +37,19 @@ jobs:
           path: dist
       - uses: actions/deploy-pages@v4
         id: deploy
+      - name: Build Cloudflare Pages package
+        run: |
+          npm run build:pages
+          test -f dist/index.html
+          test -f dist/_worker.js
+          test -f dist/_routes.json
+        env:
+          ZMS_ENABLE_NOTIFICATIONS: ${{ vars.ZMS_ENABLE_NOTIFICATIONS }}
+          ZMS_WEB_PUSH_KEY: ${{ vars.ZMS_WEB_PUSH_KEY }}
+      - name: Upload Cloudflare Pages package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZMS-Cloudflare-Pages
+          path: dist/
+          if-no-files-found: error
+          retention-days: 90
