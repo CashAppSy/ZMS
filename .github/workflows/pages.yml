@@ -29,7 +29,7 @@ jobs:
       - run: node scripts/version-assets.js --check
       - run: node scripts/build-pages.js --github
         env:
-          ZMS_ENABLE_MAINTENANCE: ${{ vars.ZMS_ENABLE_MAINTENANCE }}
+          ZMS_ENABLE_MAINTENANCE: ${{ vars.ZMS_ENABLE_MAINTENANCE || 'true' }}
           ZMS_ENABLE_NOTIFICATIONS: ${{ vars.ZMS_ENABLE_NOTIFICATIONS }}
           ZMS_WEB_PUSH_KEY: ${{ vars.ZMS_WEB_PUSH_KEY }}
       - uses: actions/upload-pages-artifact@v3
