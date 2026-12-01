@@ -11,7 +11,13 @@ try {
   for (const entry of ["index.html", "manifest.webmanifest", "service-worker.js", "offline.html", "assets", "css", "fonts", "js"]) {
     fs.cpSync(path.join(root, entry), path.join(staging, entry), { recursive: true });
   }
-  if (!github) {
+  if (github) {
+    const status = JSON.parse(fs.readFileSync(path.join(root, "maintenance.json"), "utf8"));
+    if (typeof status?.active !== "boolean" || typeof status.message !== "string" || status.message.length > 500) {
+      throw new Error("maintenance.json must contain a boolean active and a message of at most 500 characters");
+    }
+    fs.writeFileSync(path.join(staging, "maintenance.json"), JSON.stringify({ active: status.active, message: status.message }) + "\n");
+  } else {
     fs.copyFileSync(path.join(root, "workers/pages/maintenance.mjs"), path.join(staging, "_worker.js"));
     fs.writeFileSync(path.join(staging, "_routes.json"), JSON.stringify({
       version: 1,
@@ -35,7 +41,6 @@ try {
   if (webPushKey && !/^[A-Za-z0-9_-]+$/.test(webPushKey)) throw new Error("Invalid ZMS Web Push public key");
   const runtimeAttributes = [
     github && 'data-zms-github-pages="true"',
-    process.env.ZMS_ENABLE_MAINTENANCE === "true" && 'data-zms-maintenance="true"',
     process.env.ZMS_ENABLE_NOTIFICATIONS === "true" && 'data-zms-notification-journal="true"',
     webPushKey && `data-zms-web-push-key="${webPushKey}"`
   ].filter(Boolean).join(" ");

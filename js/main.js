@@ -56,7 +56,7 @@
 
   var githubPages = document.documentElement.dataset.zmsGithubPages === "true";
   var maintenanceEndpoint = githubPages
-    ? (document.documentElement.dataset.zmsMaintenance === "true" ? "https://zms-original.pages.dev/_zms/maintenance" : null)
+    ? new URL("maintenance.json", document.baseURI).href
     : "/_zms/maintenance";
 
   function maintenanceStatus() {
@@ -80,13 +80,13 @@
     root.replaceChildren(h("section.card.card-body.stack", [
       h("h1", { text: status ? "الموقع تحت الصيانة حاليًا · Site under maintenance"
         : "تعذّر التحقق من توفر الموقع · Could not check site availability" }),
-      h("p", { text: status && status.message ? status.message : "يرجى المحاولة لاحقًا · Please try again later.", attrs: { dir: "auto" } }),
+      h("p", { text: status && status.message ? status.message : "يرجى المحاولة لاحقًا · Please try again later.", attrs: { dir: "auto" }, style: { whiteSpace: "pre-line" } }),
       h("button.btn.btn-primary", { text: "إعادة المحاولة · Retry", on: { click: function () { window.location.reload(); } } })
     ]));
   }
 
   function watchMaintenance() {
-    if (!maintenanceEndpoint || window.location.protocol !== "https:") return;
+    if (window.location.protocol !== "https:") return;
     var lastCheck = 0;
     var checking = false;
     function check() {
@@ -109,7 +109,7 @@
   }
 
   function boot() {
-    if (!githubPages || !maintenanceEndpoint) { start(); return; }
+    if (!githubPages) { start(); return; }
     maintenanceStatus().then(function (status) {
       if (status.active) showMaintenance(status);
       else start();

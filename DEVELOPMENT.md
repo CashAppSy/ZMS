@@ -199,18 +199,20 @@ The Pages build includes an advanced-mode Worker. In the separate Cloudflare Pag
 - Optionally set `ZMS_MAINTENANCE_MESSAGE` as text. The Worker displays it as text and accepts multiple lines.
 - Save the variables and redeploy the Pages artifact so the new bindings apply to production. Verify the production URL and `/_zms/maintenance`.
 
-The maintenance page returns HTTP 503 and is never cached. The browser checks the Cloudflare status endpoint every two minutes in a visible tab and when it regains focus, with a one-minute minimum interval. It leaves the application when the switch is on. Tabs running a build from before maintenance detection need a reload. The Pages switch is independent of Firebase and governs site access. Scheduled backend jobs and access to Firebase outside the site follow their own configuration and permissions.
+The maintenance page returns HTTP 503 and is never cached. On Cloudflare Pages, the browser checks the Cloudflare status endpoint every two minutes in a visible tab and when it regains focus, with a one-minute minimum interval. It leaves the application when the switch is on. Tabs running a build from before maintenance detection need a reload. The Pages switch is independent of Firebase and governs site access. Scheduled backend jobs and access to Firebase outside the site follow their own configuration and permissions.
 
 ## GitHub Pages
 
 The GitHub Actions workflow builds the project site at `https://cashappsy.github.io/ZMS/` from `main`. In repository **Settings → Pages**, set the source to **GitHub Actions**. Add `cashappsy.github.io` to the authorized domains in Firebase Authentication for project `test-d371d`.
 
-Use `node scripts/build-pages.js --github` to build the static bundle. Its PWA and asset paths are scoped to `/ZMS/`. With the repository variable `ZMS_ENABLE_MAINTENANCE=true`, the GitHub-hosted app checks the maintenance status at `https://zms-original.pages.dev/_zms/maintenance` before loading workspace data, and it uses the same Firebase project and notification Worker. Cloudflare Pages still serves the maintenance endpoint and accepts the GitHub Pages origin for that check. Changes to the maintenance setting are applied by redeploying Cloudflare Pages.
+Use `node scripts/build-pages.js --github` to build the static bundle. The PWA and asset paths are scoped to `/ZMS/`.
+
+To manage maintenance for the GitHub-hosted site, edit `maintenance.json` in the repository. Set the JSON boolean `active` to `true` or `false` and set `message` to the desired text (up to 500 characters, with `\n` for line breaks). Commit the change to `main` and wait for **Deploy ZMS to GitHub Pages** to succeed. Verify the published `/ZMS/maintenance.json`. The app reads this file from its own origin before loading workspace data, and visible tabs check it every two minutes. Cloudflare Pages has its own maintenance setting for its separate site.
 
 ### Production rollout for the original ZMS
 
 1. Keep the Firebase project `test-d371d` and the existing GitHub Pages path `/ZMS/`. The original store, Firebase app name, and sign-in state keep their existing storage keys.
 2. Verify the Rules on an emulator with representative legacy data and verify the current Firestore Rules release can be restored. From an authorized session, deploy only Firestore Rules before releasing the updated UI. Keep the current site serving until the new build and backend are ready.
 3. For device notifications, configure and verify the independent `zms-original-notifications` Worker and set the repository variables `ZMS_ENABLE_NOTIFICATIONS=true` and `ZMS_WEB_PUSH_KEY` (the original project's public Web Push key) before building the frontend that records queue events. The Firebase Functions are optional when using Workers Free.
-4. To enable the maintenance check on GitHub Pages, first deploy the Cloudflare Pages site `zms-original` and verify its maintenance endpoint returns valid JSON with `active: false`. Then set `ZMS_ENABLE_MAINTENANCE=true` and redeploy GitHub Pages.
+4. Verify the same-origin `/ZMS/maintenance.json` file and use it to manage maintenance for the original GitHub Pages site.
 5. Validate the site as an administrator and a member. Verify old task counts, a cloud-confirmed edit from separate sessions, and a delivered task notification. If rotating back to an older frontend, keep rules compatible until its workflow has been verified.
